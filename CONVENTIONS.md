@@ -1118,7 +1118,7 @@ answers **as the owner**, through the owner's own MCP servers, using the
 `area` (domain hub), `node-type` (one per node type, the skill tree's read/write
 target, §5a), `rule-snapshot` (a verbatim copy of a rule, §5b.3), `rule-proposal` (a learned-rules
 detector's finding awaiting accept/reject, §2i — never a `rule` until accepted),
-`quote`, `parked` (context moved out of the window, §2j),
+`quote`, `parked` (context moved out of the window, §2j), `topic` (a pointer to one local `NOTES.md`, never its content, §2m),
 `rule` (a convention, §2i), `spec` (a genome
 blueprint, §2i), `process`, the stateful trackables `pr`, `email`, `message`, and
 `request` (one Slack/Jira mention that summoned the brain, §2l), and `usage-week`

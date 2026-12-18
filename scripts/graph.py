@@ -77,6 +77,8 @@ NODE_TYPES = [
     # learned rules: a detector's finding, awaiting accept/reject. Never a `rule`,
     # so match-rules cannot return it before a person says yes.
     "rule-proposal",
+    # topic notes (docs/topic-notes.md): a pointer to one local NOTES.md, never its content.
+    "topic",
 ]
 
 # Default character budget for read paths that would otherwise return whole
@@ -5380,6 +5382,485 @@ def cmd_unpark(args):
          "more": start + len(chunk) < len(body), "body": chunk})
 
 
+# ---------------------------------------------------------------------------
+# topic notes (docs/topic-notes.md)
+# One NOTES.md per topic of work, kept on this machine, plus a `topic` node that
+# POINTS at it. The node holds the pointer and counters, never the notes: body
+# stays empty, so exports, bundles and the neo4j mirror carry nothing of them.
+# Everything here is SQL and file checks, no model call, and the engine never
+# runs git on the notes folder (it reads the repo/branch of the *cwd* only).
+# ---------------------------------------------------------------------------
+TOPIC_TYPE = "topic"
+TOPIC_PREFIX = "topic_"
+TOPIC_SECTIONS = ["Goal", "State", "Next step", "Waiting on", "Links"]
+TOPIC_MAX_LINES = 60
+TOPIC_NOTES_NAME = "NOTES.md"
+TOPIC_ARCHIVE_DIR = "_archive"
+TOPIC_MIN_PHRASE = 3          # a shorter title/alias would match inside ordinary prose
+TOPIC_ASK_MAX = 3             # topics named in one ask line
+TOPIC_DEFAULT_BRANCHES = ("main", "master", "develop", "trunk")
+_DATE_RE = re.compile(r"\b(\d{4}-\d{2}-\d{2})\b")
+_REPO_URL_RE = re.compile(r"(?:[:/])([^/:\s]+)/([^/\s]+?)(?:\.git)?/?$")
+
+
+def topics_dir() -> Path:
+    """Where the notes live: the `topics_dir` setting (or $MEMORY_LEDGER_TOPICS_DIR),
+    else <ledger home>/topics."""
+    val = setting("topics_dir")
+    return Path(val).expanduser() if val else home_dir() / "topics"
+
+
+def _topic_slug(topic_id: str) -> str:
+    return topic_id[len(TOPIC_PREFIX):] if topic_id.startswith(TOPIC_PREFIX) else slugify(topic_id)
+
+
+def _topic_row(con, topic_id: str):
+    return con.execute("SELECT * FROM nodes WHERE id=? AND type=?",
+                       (topic_id, TOPIC_TYPE)).fetchone()
+
+
+def _git_out(cwd: str, *argv: str) -> str:
+    try:
+        r = subprocess.run(["git", "-C", cwd, *argv], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=2)
+        return r.stdout.strip() if r.returncode == 0 else ""
+    except Exception:
+        return ""
+
+
+def cwd_repo_branch(cwd: str) -> dict:
+    """{repo, branch, default_branch} of the working directory; empty strings
+    outside a repo or on a detached HEAD. Never raises."""
+    res = {"repo": "", "branch": "", "default_branch": ""}
+    try:
+        if not cwd or not os.path.isdir(cwd):
+            return res
+        branch = _git_out(cwd, "symbolic-ref", "--short", "-q", "HEAD")
+        if not branch:
+            return res
+        url = _git_out(cwd, "config", "--get", "remote.origin.url")
+        m = _REPO_URL_RE.search(url) if url else None
+        if m:
+            repo = f"{m.group(1)}/{m.group(2)}"
+        else:
+            top = _git_out(cwd, "rev-parse", "--show-toplevel")
+            repo = os.path.basename((top or cwd).rstrip("/\\"))
+        dflt = _git_out(cwd, "symbolic-ref", "--short", "-q", "refs/remotes/origin/HEAD")
+        res.update(repo=repo, branch=branch,
+                   default_branch=dflt.split("/", 1)[-1] if dflt else "")
+    except Exception:
+        pass
+    return res
+
+
+def _topic_unwrapped(con, d: dict) -> int:
+    """How many captures the topic's bound sessions hold that are newer than the
+    last wrap (0 = nothing lost if the next session never wraps)."""
+    sids = _topic_session_ids(con, d["id"])
+    since = d["props"].get("wrapped_at") or ""
+    if not sids:
+        return 0
+    marks = ",".join("?" * len(sids))
+    row = con.execute(
+        "SELECT COUNT(*) FROM nodes WHERE type='capture' AND created > ?"
+        f" AND json_extract(props,'$.session_id') IN ({marks})", (since, *sids)).fetchone()
+    return int(row[0])
+
+
+def _topic_session_ids(con, topic_id: str) -> list:
+    return [r[0] for r in con.execute(
+        "SELECT json_extract(n.props,'$.session_id') FROM edges e JOIN nodes n ON n.id=e.src"
+        " WHERE e.dst=? AND e.rel='about' AND n.type='conversation'", (topic_id,))
+        if r[0]]
+
+
+def _topic_due(props: dict, today: str = "") -> bool:
+    w = props.get("waiting_due") or ""
+    return bool(w) and w <= (today or datetime.now().date().isoformat())
+
+
+def _topic_view(con, d: dict, today: str = "") -> dict:
+    p = d["props"]
+    return {"id": d["id"], "title": d["title"], "path": p.get("path", ""),
+            "wrapped_at": p.get("wrapped_at", ""), "waiting_due": p.get("waiting_due", ""),
+            "due": _topic_due(p, today), "unwrapped": _topic_unwrapped(con, d),
+            "tokens_est": p.get("tokens_est", 0), "repo": p.get("repo", ""),
+            "branch": p.get("branch", ""), "asks": p.get("asks", 0),
+            "recover": p.get("recover", 0), "fresh": p.get("fresh", 0),
+            "last_recover_tokens": p.get("last_recover_tokens", 0)}
+
+
+def open_topics(con) -> list:
+    return [_node_dict(r) for r in con.execute(
+        "SELECT * FROM nodes WHERE type=? AND status!='done' ORDER BY updated DESC",
+        (TOPIC_TYPE,))]
+
+
+def _phrase_in(phrase: str, text: str) -> bool:
+    phrase = (phrase or "").strip()
+    if len(phrase) < TOPIC_MIN_PHRASE:
+        return False
+    return re.search(r"(?<!\w)" + re.escape(phrase) + r"(?!\w)", text, re.I) is not None
+
+
+def topic_matches(con, text: str, cwd: str = "", topics=None) -> list:
+    """Open topics named in `text` (title or alias, whole phrase, any case), or whose
+    repo and non-default branch are the cwd's. Title/alias hits come first."""
+    topics = open_topics(con) if topics is None else topics
+    named, by_cwd = [], []
+    here = None
+    for d in topics:
+        p = d["props"]
+        if any(_phrase_in(ph, text or "") for ph in [d["title"], *(p.get("aliases") or [])]):
+            named.append(d)
+            continue
+        if cwd and p.get("repo") and p.get("branch"):
+            if here is None:
+                here = cwd_repo_branch(cwd)
+            if (here["repo"] == p["repo"] and here["branch"] == p["branch"]
+                    and here["branch"] not in (here["default_branch"], *TOPIC_DEFAULT_BRANCHES)):
+                by_cwd.append(d)
+    return named + by_cwd
+
+
+def _topic_session(con, args_session, cwd):
+    """The conversation a command should bind: --session, else the newest open
+    conversation recorded for this cwd. Returns the conversation row or None."""
+    if args_session:
+        return con.execute("SELECT * FROM nodes WHERE id=?",
+                           (_conv_id(args_session),)).fetchone() or None
+    if not cwd:
+        return None
+    for r in con.execute("SELECT * FROM nodes WHERE type='conversation' AND status!='done'"
+                         " ORDER BY updated DESC LIMIT 20"):
+        if _parse_props(r["props"]).get("cwd") == cwd:
+            return r
+    return None
+
+
+def _bind_topic_session(con, topic_id: str, args_session, cwd) -> str:
+    """Link the session's conversation to the topic (edge `about`) and mark the
+    session as already asked, so the ask never fires after a wrap or an answer."""
+    row = _topic_session(con, args_session, cwd)
+    if not row:
+        return ""
+    api_link(con, row["id"], topic_id, "about")
+    api_update_node(con, row["id"], props_patch={"topic_checked": now(), "topic": topic_id})
+    return row["id"]
+
+
+def topic_lint_text(text: str) -> list:
+    """Findings for a notes file's text; [] when it is in shape."""
+    lines = text.splitlines()
+    out_ = []
+    if len(lines) > TOPIC_MAX_LINES:
+        out_.append(f"{len(lines)} lines; the cap is {TOPIC_MAX_LINES}")
+    if not (lines and lines[0].startswith("# ") and lines[0][2:].strip()):
+        out_.append("the first line must be '# <Topic title>'")
+    heads = [(i, ln[3:].strip()) for i, ln in enumerate(lines) if ln.startswith("## ")]
+    names = [h for _, h in heads]
+    if names != TOPIC_SECTIONS:
+        out_.append("sections must be exactly, in order: "
+                    + ", ".join(f"## {s}" for s in TOPIC_SECTIONS))
+    body = {}
+    for k, (i, h) in enumerate(heads):
+        end = heads[k + 1][0] if k + 1 < len(heads) else len(lines)
+        body[h] = [ln for ln in lines[i + 1:end] if ln.strip()]
+    for h in TOPIC_SECTIONS:
+        if h in body and not body[h]:
+            out_.append(f"## {h} is empty (write '- none' if there is nothing)")
+    if len(body.get("Goal", [])) > 1:
+        out_.append("## Goal must be one line")
+    if len(body.get("Next step", [])) > 1:
+        out_.append("## Next step must be one action, on one line")
+    for ln in body.get("Waiting on", []):
+        if ln.strip().lstrip("-* ").lower().startswith("none"):
+            continue
+        tail = re.split(r"\s[—-]\s", ln)[-1].strip()
+        if not (_DATE_RE.fullmatch(tail) and _valid_date(tail)) and tail.lower() != "no date":
+            out_.append(f"waiting line has no date ('<who> — YYYY-MM-DD' or 'no date'): {ln.strip()[:60]}")
+    return out_
+
+
+def _valid_date(s: str) -> bool:
+    try:
+        datetime.strptime(s, "%Y-%m-%d")
+        return True
+    except ValueError:
+        return False
+
+
+def _topic_earliest_waiting(text: str) -> str:
+    lines = text.splitlines()
+    start = next((i for i, ln in enumerate(lines) if ln.strip() == "## Waiting on"), None)
+    if start is None:
+        return ""
+    dates = []
+    for ln in lines[start + 1:]:
+        if ln.startswith("## "):
+            break
+        dates += [d for d in _DATE_RE.findall(ln) if _valid_date(d)]
+    return min(dates) if dates else ""
+
+
+def cmd_topic_save(args):
+    """Create or update a topic's pointer AFTER its NOTES.md was written.
+
+    Records repo, branch, wrap time and file size, lints the file, and binds the
+    session. The node body stays empty: the notes never enter the graph."""
+    con = connect()
+    title = (args.title or "").strip()
+    tid = args.id or (TOPIC_PREFIX + slugify(title) if title else "")
+    if not tid:
+        out({"ok": False, "error": "pass --title (or --id of an existing topic)"}); return
+    row = _topic_row(con, tid)
+    if not row and not title:
+        out({"ok": False, "error": f"no topic {tid}; pass --title to create it"}); return
+    cur = _node_dict(row) if row else None
+    slug = _topic_slug(tid)
+    path = topics_dir() / slug / TOPIC_NOTES_NAME
+    if not path.is_file():
+        out({"ok": False, "error": f"no notes file at {path}; write it first"}); return
+    text = path.read_text(encoding="utf-8")
+    due = args.waiting_due if args.waiting_due is not None else _topic_earliest_waiting(text)
+    if due and not _valid_date(due):
+        out({"ok": False, "error": f"--waiting-due must be YYYY-MM-DD, got {due!r}"}); return
+    cwd = args.cwd or os.getcwd()
+    git = cwd_repo_branch(cwd)
+    old = cur["props"] if cur else {}
+    aliases = ([a.strip() for a in args.aliases.split(",") if a.strip()]
+               if args.aliases is not None else old.get("aliases", []))
+    props = {"kind": "topic", "path": str(path), "aliases": aliases,
+             "repo": git["repo"], "branch": git["branch"], "wrapped_at": now(),
+             "waiting_due": due, "chars": len(text), "tokens_est": (len(text) + 3) // 4,
+             "asks": old.get("asks", 0), "recover": old.get("recover", 0),
+             "fresh": old.get("fresh", 0),
+             "last_recover_tokens": old.get("last_recover_tokens", 0)}
+    if cur:
+        res = api_update_node(con, tid, title=title or None, status="open", props_patch=props)
+    else:
+        res = api_create_node(con, TOPIC_TYPE, title, "", props, "open", "", "", tid)
+    if not res.get("ok"):
+        out(res); return
+    bound = _bind_topic_session(con, tid, args.session, cwd)
+    out({"ok": True, "id": tid, "path": str(path), "waiting_due": due,
+         "tokens_est": props["tokens_est"], "bound_session": bound or None,
+         "findings": topic_lint_text(text)})
+
+
+def cmd_topic_find(args):
+    """Resolve a topic from text, or from the working directory (repo + branch)."""
+    con = connect()
+    cwd = args.cwd or os.getcwd()
+    found = topic_matches(con, args.text or "", cwd)
+    out({"ok": True, "count": len(found),
+         "topics": [_topic_view(con, d) for d in found[:TOPIC_ASK_MAX]],
+         "hint": "bind and read: topic-bind --id ID --choice recover"})
+
+
+def cmd_topic_bind(args):
+    """Record the answer to the ask (recover | fresh) and bind this session."""
+    con = connect()
+    row = _topic_row(con, args.id)
+    if not row:
+        out({"ok": False, "error": f"no topic {args.id}"}); return
+    d = _node_dict(row)
+    p = d["props"]
+    patch = {args.choice: p.get(args.choice, 0) + 1}
+    if args.choice == "recover":
+        patch["last_recover_tokens"] = p.get("tokens_est", 0)
+    api_update_node(con, args.id, props_patch=patch)
+    bound = _bind_topic_session(con, args.id, args.session, args.cwd or os.getcwd())
+    out({"ok": True, "id": args.id, "choice": args.choice, "path": p.get("path", ""),
+         "bound_session": bound or None})
+
+
+def cmd_topic_delta(args):
+    """What the topic's bound sessions captured since the last wrap, in a budget.
+    Lets a session that was closed without a wrap be caught up from the delta."""
+    con = connect()
+    row = _topic_row(con, args.id)
+    if not row:
+        out({"ok": False, "error": f"no topic {args.id}"}); return
+    d = _node_dict(row)
+    since = d["props"].get("wrapped_at") or ""
+    sids = _topic_session_ids(con, args.id)
+    budget = int(args.budget or READ_BUDGET)
+    items, used, total = [], 0, 0
+    if sids:
+        marks = ",".join("?" * len(sids))
+        for r in con.execute(
+                "SELECT created, title, body, props FROM nodes WHERE type='capture' AND created > ?"
+                f" AND json_extract(props,'$.session_id') IN ({marks}) ORDER BY created",
+                (since, *sids)):
+            total += 1
+            role = _parse_props(r["props"]).get("role", "")
+            text = " ".join(((r["body"] or r["title"] or "")).split())[:240]
+            line = {"at": r["created"], "role": role, "text": text}
+            cost = len(json.dumps(line, ensure_ascii=False))
+            if used + cost <= budget:
+                items.append(line)
+                used += cost
+    out({"ok": True, "id": args.id, "since": since, "sessions": len(sids),
+         "chars": used, "budget": budget, "of": total, "truncated": len(items) < total,
+         "items": items,
+         "hint": "get-node --id <capture> for a full turn; wrap rewrites NOTES.md from this"})
+
+
+def cmd_topic_lint(args):
+    """Check a notes file (by topic id or by path)."""
+    path = None
+    if args.path:
+        path = Path(args.path).expanduser()
+    elif args.id:
+        con = connect()
+        row = _topic_row(con, args.id)
+        path = Path(_node_dict(row)["props"].get("path") or "") if row else None
+    if not path or not path.is_file():
+        out({"ok": False, "error": "pass --id of a saved topic or --path of an existing file"}); return
+    text = path.read_text(encoding="utf-8")
+    out({"ok": True, "path": str(path), "lines": len(text.splitlines()),
+         "findings": topic_lint_text(text)})
+
+
+def cmd_topics(args):
+    """The open topics, soonest waiting date first. A query, not a second file."""
+    con = connect()
+    rows = [_node_dict(r) for r in con.execute(
+        "SELECT * FROM nodes WHERE type=? ORDER BY updated DESC", (TOPIC_TYPE,))]
+    if not args.all:
+        rows = [d for d in rows if d["status"] != "done"]
+    rows.sort(key=lambda d: (not d["props"].get("waiting_due"), d["props"].get("waiting_due") or ""))
+    budget = int(args.budget or READ_BUDGET)
+    today = datetime.now().date().isoformat()
+    items, used = [], 0
+    for d in rows[: int(args.limit or 50)]:
+        v = _topic_view(con, d, today)
+        v["status"] = d["status"]
+        cost = len(json.dumps(v, ensure_ascii=False))
+        if used + cost > budget:
+            break
+        items.append(v)
+        used += cost
+    out({"ok": True, "count": len(items), "of": len(rows), "chars": used, "budget": budget,
+         "truncated": len(items) < len(rows), "topics": items,
+         "hint": "topic-delta --id ID for what is unwrapped; topic-close --id ID when done"})
+
+
+def cmd_topic_close(args):
+    """Mark the topic done and move its folder to <topics>/_archive/. Nothing is deleted."""
+    con = connect()
+    row = _topic_row(con, args.id)
+    if not row:
+        out({"ok": False, "error": f"no topic {args.id}"}); return
+    p = _node_dict(row)["props"]
+    src = Path(p.get("path") or "").parent if p.get("path") else None
+    dest_file = ""
+    if src and src.is_dir():
+        import shutil
+        dest = topics_dir() / TOPIC_ARCHIVE_DIR / src.name
+        if dest.exists():
+            dest = dest.with_name(f"{src.name}-{datetime.now().strftime('%Y%m%d%H%M%S')}")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(src), str(dest))
+        dest_file = str(dest / TOPIC_NOTES_NAME)
+    res = api_complete(con, args.id, "topic closed")
+    if dest_file:
+        api_update_node(con, args.id, props_patch={"path": dest_file, "archived_at": now()})
+    out({"ok": res.get("ok", False), "id": args.id, "archived_to": dest_file or None})
+
+
+def topic_ask_line(topics: list, sid: str) -> str:
+    """The one line the first prompt gets. Carries the path and metadata, never any
+    content of the file."""
+    me = os.path.abspath(__file__)
+    bind = f'python3 "{me}" topic-bind --id {{id}} --choice {{c}} --session {sid}'
+
+    def meta(d):
+        p = d["props"]
+        bits = [f"last wrapped {(p.get('wrapped_at') or '')[:10] or 'n/a'}",
+                f"~{p.get('tokens_est', 0)} tokens"]
+        if _topic_due(p):
+            bits.append(f"a waiting item is due ({p['waiting_due']})")
+        return f'"{d["title"]}" ({", ".join(bits)}), notes: {p.get("path", "")}'
+    if len(topics) == 1:
+        d = topics[0]
+        head = f"[memory-ledger] Topic notes saved on this machine match this session: {meta(d)}."
+        how = (f' Recover: read the file, run `{bind.format(id=d["id"], c="recover")}`, then reply '
+               f'in a few lines (where it stands, the next step, what is due). '
+               f'Fresh: do not read the file, run `{bind.format(id=d["id"], c="fresh")}`.')
+        ask = "recover the notes or start fresh?"
+    else:
+        head = ("[memory-ledger] Topic notes saved on this machine may match this session: "
+                + "; ".join(meta(d) for d in topics[:TOPIC_ASK_MAX]) + ".")
+        how = (" Once the user picks one, recover: read its file, run `" + bind.format(id="<id>", c="recover")
+               + "`, reply in a few lines. Fresh: do not read it, run `"
+               + bind.format(id="<id>", c="fresh") + "`. Ids: "
+               + ", ".join(d["id"] for d in topics[:TOPIC_ASK_MAX]) + ".")
+        ask = "which topic, and recover the notes or start fresh?"
+    return (f'{head} Before anything else, and before reading any file, ask the user: "{ask}"'
+            f"{how}")
+
+
+def topic_ask(con, prompt: str, sid: str, cwd: str) -> str:
+    """UserPromptSubmit: the ask line for the FIRST prompt of a session, or "".
+    Once per session; counts the ask on each topic named."""
+    if not sid or not flag("topic_notes") or os.environ.get("MEMORY_LEDGER_REQUEST_ID") \
+            or os.environ.get("AQ_QUEST_ID", "").strip():
+        return ""
+    topics = open_topics(con)
+    if not topics:
+        return ""
+    conv = api_conversation(con, sid, cwd=cwd)
+    if not conv.get("ok"):
+        return ""
+    cid = conv["node"]["id"]
+    if conv["node"]["props"].get("topic_checked"):
+        return ""
+    api_update_node(con, cid, props_patch={"topic_checked": now()})
+    found = topic_matches(con, prompt, cwd, topics)[:TOPIC_ASK_MAX]
+    if not found:
+        return ""
+    for d in found:
+        api_update_node(con, d["id"], props_patch={"asks": d["props"].get("asks", 0) + 1})
+    return topic_ask_line(found, sid)
+
+
+def topic_brief_lines(con, sid: str, cwd: str, source: str) -> list:
+    """SessionStart lines: at most two due waiting items, one unwrapped topic, and
+    on `compact` one re-anchor for a session bound to a topic. Short by design."""
+    if not flag("topic_notes") or os.environ.get("MEMORY_LEDGER_REQUEST_ID") \
+            or os.environ.get("AQ_QUEST_ID", "").strip():
+        return []
+    topics = open_topics(con)
+    if not topics:
+        return []
+    lines, used = [], set()
+    if source == "compact" and sid:
+        row = con.execute("SELECT id FROM nodes WHERE id=?", (_conv_id(sid),)).fetchone()
+        if row:
+            for d in topics:
+                if row["id"] in [r[0] for r in con.execute(
+                        "SELECT src FROM edges WHERE dst=? AND rel='about'", (d["id"],))]:
+                    lines.append(f'- This session is on topic "{d["title"][:50]}": notes at '
+                                 f'{d["props"].get("path", "")} (already recovered; re-read only if needed).')
+                    used.add(d["id"])
+                    break
+    today = datetime.now().date().isoformat()
+    due = sorted((d for d in topics if d["id"] not in used and _topic_due(d["props"], today)),
+                 key=lambda d: d["props"]["waiting_due"])
+    for d in due[:2]:
+        lines.append(f'- Waiting item due {d["props"]["waiting_due"]}: topic "{d["title"][:50]}".')
+        used.add(d["id"])
+    for d in topics:
+        if d["id"] not in used and _topic_unwrapped(con, d):
+            lines.append(f'- Unwrapped work on topic "{d["title"][:50]}": /memory-ledger:wrap catches it up.')
+            break
+    if lines:
+        lines.insert(0, "Topic notes (ask before reading; `topics` lists them):")
+    return lines
+
+
 def _repair_digest_edges(con):
     """Point captures AT their digest, not the other way round.
 
@@ -7317,6 +7798,50 @@ def build_parser():
     a.add_argument("--budget", type=int, default=1800, help="max chars of brief")
     a.add_argument("--days", type=int, default=2, help="how far back 'in play' reaches")
     a.add_argument("--limit", type=int, default=8, help="max focus items")
+
+    a = sub.add_parser("topic-save", description=(
+        "Create or update a topic's pointer after its NOTES.md was written (repo, "
+        "branch, wrap time, size); lints the file and binds the session. Never stores the notes."))
+    a.set_defaults(func=cmd_topic_save)
+    a.add_argument("--title"); a.add_argument("--id")
+    a.add_argument("--aliases", help="comma-separated; matched as whole phrases")
+    a.add_argument("--waiting-due", dest="waiting_due",
+                   help="earliest waiting date YYYY-MM-DD (default: read from the file)")
+    a.add_argument("--session", help="session id to bind (default: newest open one for the cwd)")
+    a.add_argument("--cwd", help="working directory (default: the current one)")
+
+    a = sub.add_parser("topic-find", description="Resolve a topic from text or from the working directory.")
+    a.set_defaults(func=cmd_topic_find)
+    a.add_argument("text", nargs="?", default="")
+    a.add_argument("--cwd")
+
+    a = sub.add_parser("topic-bind", description=(
+        "Record the answer to the topic ask (recover | fresh) and bind this session."))
+    a.set_defaults(func=cmd_topic_bind)
+    a.add_argument("--id", required=True)
+    a.add_argument("--choice", required=True, choices=["recover", "fresh"])
+    a.add_argument("--session"); a.add_argument("--cwd")
+
+    a = sub.add_parser("topic-delta", description=(
+        "What the topic's bound sessions captured since the last wrap (budgeted)."))
+    a.set_defaults(func=cmd_topic_delta)
+    a.add_argument("--id", required=True)
+    a.add_argument("--budget", type=int, default=READ_BUDGET)
+
+    a = sub.add_parser("topic-lint", description="Check a notes file against the format.")
+    a.set_defaults(func=cmd_topic_lint)
+    a.add_argument("--id"); a.add_argument("--path")
+
+    a = sub.add_parser("topics", description="The open topics: last wrap, next waiting date, flags, path.")
+    a.set_defaults(func=cmd_topics)
+    a.add_argument("--all", action="store_true", help="include closed topics")
+    a.add_argument("--budget", type=int, default=READ_BUDGET)
+    a.add_argument("--limit", type=int, default=50)
+
+    a = sub.add_parser("topic-close", description=(
+        "Mark a topic done and archive its notes folder to topics/_archive/. Nothing is deleted."))
+    a.set_defaults(func=cmd_topic_close)
+    a.add_argument("--id", required=True)
 
     a = sub.add_parser("park", description=(
         "Move context OUT of the conversation into the brain and return a tiny "
