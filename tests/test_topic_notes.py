@@ -1,0 +1,128 @@
+"""Topic notes, end to end through the CLI and the hook entry points.
+
+    python -m pytest tests/test_topic_notes.py
+
+Runs the real graph.py and hooks against a THROWAWAY brain. What it guards: a first
+prompt that names a saved topic is asked "recover or fresh?" with the notes path and
+none of the notes, once per session, even when the prompt alone would be dropped as
+noise; the topic node is a pointer (no notes content); `topic-delta` returns what a
+bound session captured after the last wrap; `topic-close` archives the file.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+GRAPH_PY = ROOT / "scripts" / "graph.py"
+CAPTURE_HOOK = ROOT / "hooks" / "capture_prompt.py"
+UTF8 = "utf-8"
+SECRET = "SECRET-NOTES-CONTENT-7731"
+NOTES = f"""# Route planner
+
+## Goal
+Ship the new route planner.
+
+## State
+- {SECRET} is the gotcha nobody else records
+
+## Next step
+Open the PR.
+
+## Waiting on
+- Dana review — 2026-03-04
+
+## Links
+- PR: https://example.com/pull/1
+"""
+
+
+class Brain:
+    def __init__(self, home: Path) -> None:
+        self.home = home
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith("MEMORY_LEDGER_NO_") and k not in ("MEMORY_LEDGER_REQUEST_ID", "AQ_QUEST_ID")}
+        env.update(SECOND_BRAIN_HOME=str(home), SECOND_BRAIN_NO_AUTOSYNC="1",
+                   MEMORY_LEDGER_NO_CONSOLIDATE="1")
+        self.env = env
+
+    def g(self, *args: str) -> dict:
+        p = subprocess.run([sys.executable, str(GRAPH_PY), *args], capture_output=True, text=True,
+                           encoding=UTF8, errors="replace", env=self.env)
+        try:
+            return json.loads(p.stdout)
+        except ValueError:
+            return {"ok": False, "raw": p.stdout[:300], "stderr": p.stderr[:300]}
+
+    def say(self, session: str, prompt: str) -> str:
+        """A prompt through the real hook; returns the additionalContext, or ''."""
+        p = subprocess.run([sys.executable, str(CAPTURE_HOOK)], capture_output=True, text=True,
+                           encoding=UTF8, errors="replace", env=self.env, check=True,
+                           input=json.dumps({"session_id": session, "cwd": "/tmp", "prompt": prompt}))
+        if not p.stdout.strip():
+            return ""
+        return json.loads(p.stdout)["hookSpecificOutput"]["additionalContext"]
+
+    def save_topic(self, *extra: str) -> dict:
+        notes = self.home / "topics" / "route-planner" / "NOTES.md"
+        notes.parent.mkdir(parents=True, exist_ok=True)
+        notes.write_text(NOTES, encoding=UTF8)
+        return self.g("topic-save", "--title", "Route planner", "--aliases", "the planner",
+                      "--cwd", "/tmp", *extra)
+
+
+@pytest.fixture
+def brain(tmp_path) -> Brain:
+    return Brain(tmp_path)
+
+
+def test_first_prompt_naming_a_topic_is_asked_once_with_the_path_and_none_of_the_notes(brain):
+    saved = brain.save_topic()
+    assert saved["ok"], saved
+    first = brain.say("s-first", "Let's carry on with the route planner work from last week please")
+    assert "recover the notes or start fresh?" in first
+    assert saved["path"] in first
+    assert SECRET not in first and "Ship the new route planner" not in first
+    assert brain.say("s-first", "and now please also look at the failing build on this branch") == ""
+
+
+def test_a_prompt_that_is_only_the_topic_name_still_gets_the_ask(brain):
+    brain.save_topic()
+    assert "recover the notes or start fresh?" in brain.say("s-name", "Route planner")
+
+
+def test_the_node_is_a_pointer_and_topics_lists_it_with_its_waiting_date(brain):
+    brain.save_topic()
+    node = brain.g("get-node", "--id", "topic_route-planner")["node"]
+    assert node["body"] == ""
+    assert SECRET not in json.dumps(node)
+    listed = brain.g("topics")["topics"]
+    assert [(t["title"], t["waiting_due"]) for t in listed] == [("Route planner", "2026-03-04")]
+
+
+def test_topic_delta_returns_turns_captured_in_a_bound_session_after_the_last_wrap(brain):
+    brain.say("s-bound", "Before the wrap: please look into the flaky timetable export test")
+    brain.save_topic("--session", "s-bound")
+    time.sleep(1.2)  # timestamps have one-second resolution
+    brain.say("s-bound", "After the wrap: please add a retry to the timetable export job")
+    delta = brain.g("topic-delta", "--id", "topic_route-planner")
+    texts = " ".join(i["text"] for i in delta["items"])
+    assert "After the wrap" in texts and "Before the wrap" not in texts
+    assert delta["truncated"] is False
+
+
+def test_topic_close_archives_the_file_and_the_topic_leaves_the_open_list(brain):
+    brain.save_topic()
+    live = brain.home / "topics" / "route-planner" / "NOTES.md"
+    closed = brain.g("topic-close", "--id", "topic_route-planner")
+    assert closed["ok"]
+    assert not live.exists()
+    assert (brain.home / "topics" / "_archive" / "route-planner" / "NOTES.md").read_text(encoding=UTF8) == NOTES
+    assert brain.g("topics")["topics"] == []
