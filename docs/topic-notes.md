@@ -1,0 +1,153 @@
+# Topic notes
+
+One `NOTES.md` per topic of work, kept on this machine, plus a small `topic`
+node that points at it. A session ends with `/memory-ledger:wrap`. A later
+session names the topic and is asked whether to recover the notes or start
+fresh, before any of the notes enter the context.
+
+The aim is cheap, unbiased recovery: closing a session costs nothing, and
+picking a topic up again costs one short file instead of the whole history.
+
+## The split: file holds content, node holds the pointer
+
+| | `NOTES.md` | `topic` node |
+|---|---|---|
+| Holds | goal, state, next step, waiting items, links | title, aliases, file path, repo and branch, last wrap time, earliest waiting date, file size |
+| Read by | the model, only after the user says "recover" | hooks and queries, no model call |
+| Written by | the `wrap` skill | `topic-save` |
+
+Nothing is stored twice. The node body stays empty: no goal text, no state, no
+copy of the file. `wrap` creates no `note` or `decision` nodes for what it
+writes into the file. Recall on a topic returns the path, not the content.
+
+## Local only
+
+Notes live in `<ledger home>/topics/<slug>/NOTES.md` (the `topics_dir` setting
+moves the folder). The engine never runs git on this folder, never uploads it,
+and never mirrors its content: the node carries no content, so exports, bundles
+and the neo4j mirror have nothing of the notes to carry. `wrap` does not commit.
+
+## NOTES.md format
+
+Fixed sections, in this order:
+
+```markdown
+# <Topic title>
+
+## Goal
+<one line, always current>
+
+## State
+- <what is true now, not a history>
+
+## Next step
+<one concrete action>
+
+## Waiting on
+- <who or what> — <YYYY-MM-DD or "no date">
+
+## Links
+- <label>: <url or path>
+```
+
+Rules the `wrap` skill follows and `topic-lint` checks where it can:
+
+- Simple English, short bullets, 60 lines at most.
+- Rewritten in place on every wrap. It is a snapshot, never a log.
+- Goal is one line. Next step is one action.
+- Link, do not copy: never restate what a ticket, PR, doc or thread already
+  says. Write only what adds to the task: the decision, the gotcha, the state
+  nobody else records.
+- A dead end worth remembering is one bullet in State, not a story.
+
+## The ask at the start of a session
+
+On the first prompt of a session, the `UserPromptSubmit` hook looks for an open
+topic that matches. No model call.
+
+A topic matches when either holds:
+
+- the prompt contains the topic title or one of its aliases as a whole phrase,
+  case-insensitive;
+- the session's working directory is in the topic's repo and on its branch, and
+  that branch is not the default branch.
+
+When one matches, the hook injects one line: the topic title, the last wrap
+date, the file's estimated tokens, whether the earliest waiting date is due (the
+node holds only that date, not a count), and the
+instruction to ask the user "recover the notes or start fresh?" before doing
+anything else and before reading the file. The line carries the path, never any
+content of the file.
+
+- Recover: the model reads the file, runs `topic-bind --choice recover`, and
+  replies in a few lines: where the topic stands, the next step, what is due.
+- Fresh: the model does not read the file and runs `topic-bind --choice fresh`.
+
+The ask happens once per session. The check runs before the capture noise
+filter, so a prompt that is only the topic name still triggers it. It is skipped
+in respond sessions and Agent Quest quests. More than one match: the line names
+up to three and the model asks which. The `topic_notes` setting (on by default)
+or `MEMORY_LEDGER_NO_TOPIC_NOTES=1` turns the whole feature off.
+
+## The engine around it
+
+These parts make the notes hard to lose and cheap to keep right. All are SQL and
+file checks, no model call.
+
+| Part | What it does |
+|---|---|
+| Session binding | `topic-bind` links the session's conversation node to the topic. Everything captured in that session is then reachable from the topic. `wrap` binds too. |
+| Catch-up wrap | `topic-delta` returns what was captured in the topic's bound sessions since the last wrap, inside a char budget. A session closed without `wrap` loses nothing: the next one can wrap from the delta. |
+| Unwrapped flag | A topic whose bound sessions have captures newer than its last wrap is flagged in `topics` and gets one line in the SessionStart brief. |
+| Due waiting items | A topic whose earliest waiting date is today or past gets one line in the SessionStart brief, so the ball coming back is not missed. |
+| Re-anchor after compaction | On a SessionStart with source `compact`, a session bound to a topic gets one line naming the topic and the path, so the thread survives auto-compaction. |
+| Lint | `topic-lint` checks the file: sections present and in order, one-line goal, line cap, waiting dates parse, no bare section left empty. `topic-save` runs it and returns the findings. |
+| Open topics list | `topics` lists open topics: title, last wrap, next waiting date, due and unwrapped flags, path. It is a query, not a second file. |
+| Close | `topic-close` marks the topic done and moves the file to `topics/_archive/`. Nothing is deleted. |
+
+The brief lines above live inside the existing SessionStart cap of 1,500 chars:
+at most two due topics, one unwrapped topic, one re-anchor.
+
+## Commands
+
+| Command | Purpose |
+|---|---|
+| `topic-save --title T [--aliases a,b] [--waiting-due YYYY-MM-DD] [--id ID] [--session S] [--cwd P]` | create or update the pointer after the file is written; records repo, branch, wrap time, size; lints; binds the session. `--waiting-due` defaults to the earliest date in the file's Waiting on section. `--session` defaults to the newest open conversation recorded for the cwd; the ask line passes the session id to `topic-bind` explicitly |
+| `topic-find "<text>"` | resolve a topic from text or from the working directory |
+| `topic-bind --id ID --choice recover\|fresh` | record the answer to the ask and bind the session |
+| `topic-delta --id ID [--budget N]` | captures since the last wrap |
+| `topic-lint --id ID \| --path P` | check a notes file |
+| `topics [--all]` | the open topics list |
+| `topic-close --id ID` | mark done and archive the file |
+
+## The wrap skill
+
+`/memory-ledger:wrap [topic]`:
+
+1. Resolve the topic: the session's bound topic, else the argument, else
+   `topic-find` on the working directory, else ask for a title.
+2. Read the current `NOTES.md` if there is one, and `topic-delta` when earlier
+   sessions were left unwrapped.
+3. Rewrite the file to the format above.
+4. Run `topic-save`, fix anything the lint reports, and reply with the path, the
+   next step and the next waiting date.
+
+`wrap --done` ends with `topic-close` instead.
+
+## Details fixed in the build
+
+- The check is "first prompt of a session": a session whose first prompt names no
+  topic is never asked later. A session that saves or binds a topic is marked as
+  already asked, so a wrap never triggers the ask on the next prompt.
+- A title or alias shorter than 3 characters never matches (it would hit ordinary words).
+- `topic-lint` wants `- none` in an empty section and accepts `-` or the em dash before the date.
+- The brief shows lines for waiting items due, unwrapped work and the re-anchor; they give way
+  after the open-loops list when the 1,500 char cap is hit.
+- `resume` leaves topic nodes out of its in-play list: the brief names them in its own lines.
+- Setting `topic_notes` (default on); `MEMORY_LEDGER_NO_TOPIC_NOTES=1` forces it off.
+
+## Measured, not guessed
+
+The topic node counts asks, recover and fresh answers, and the last recover's
+estimated tokens. `topics` shows them, so the question "does this save context?"
+has a number.
