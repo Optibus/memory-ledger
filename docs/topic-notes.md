@@ -143,6 +143,7 @@ at most two due topics, one unwrapped topic, one re-anchor.
 - `topic-lint` wants `- none` in an empty section and accepts `-` or the em dash before the date.
 - The brief shows lines for waiting items due, unwrapped work and the re-anchor; they give way
   after the open-loops list when the 1,500 char cap is hit.
+- `resume` leaves topic nodes out of its in-play list: the brief names them in its own lines.
 - Setting `topic_notes` (default on); `MEMORY_LEDGER_NO_TOPIC_NOTES=1` forces it off.
 
 ## Measured, not guessed

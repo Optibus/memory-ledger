@@ -5244,7 +5244,7 @@ def cmd_resume(args):
     focus = []
     for r in con.execute(
         "SELECT * FROM nodes WHERE updated>=? AND type NOT IN"
-        " ('capture','parked','channel','person','skill','rule','spec','area','team',"
+        " ('capture','parked','topic','channel','person','skill','rule','spec','area','team',"
         "  'conversation','agent','transition','gauge','context-event')"
         " AND id NOT LIKE 'note_digest_%' AND id NOT LIKE 'note_session_%'"
         " ORDER BY updated DESC LIMIT 60",
