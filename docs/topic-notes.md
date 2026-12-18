@@ -73,7 +73,8 @@ A topic matches when either holds:
   that branch is not the default branch.
 
 When one matches, the hook injects one line: the topic title, the last wrap
-date, the file's estimated tokens, how many waiting items are due, and the
+date, the file's estimated tokens, whether the earliest waiting date is due (the
+node holds only that date, not a count), and the
 instruction to ask the user "recover the notes or start fresh?" before doing
 anything else and before reading the file. The line carries the path, never any
 content of the file.
@@ -111,7 +112,7 @@ at most two due topics, one unwrapped topic, one re-anchor.
 
 | Command | Purpose |
 |---|---|
-| `topic-save --title T [--aliases a,b] [--waiting-due YYYY-MM-DD] [--id ID]` | create or update the pointer after the file is written; records repo, branch, wrap time, size; lints; binds the session |
+| `topic-save --title T [--aliases a,b] [--waiting-due YYYY-MM-DD] [--id ID] [--session S] [--cwd P]` | create or update the pointer after the file is written; records repo, branch, wrap time, size; lints; binds the session. `--waiting-due` defaults to the earliest date in the file's Waiting on section. `--session` defaults to the newest open conversation recorded for the cwd; the ask line passes the session id to `topic-bind` explicitly |
 | `topic-find "<text>"` | resolve a topic from text or from the working directory |
 | `topic-bind --id ID --choice recover\|fresh` | record the answer to the ask and bind the session |
 | `topic-delta --id ID [--budget N]` | captures since the last wrap |
@@ -132,6 +133,17 @@ at most two due topics, one unwrapped topic, one re-anchor.
    next step and the next waiting date.
 
 `wrap --done` ends with `topic-close` instead.
+
+## Details fixed in the build
+
+- The check is "first prompt of a session": a session whose first prompt names no
+  topic is never asked later. A session that saves or binds a topic is marked as
+  already asked, so a wrap never triggers the ask on the next prompt.
+- A title or alias shorter than 3 characters never matches (it would hit ordinary words).
+- `topic-lint` wants `- none` in an empty section and accepts `-` or the em dash before the date.
+- The brief shows lines for waiting items due, unwrapped work and the re-anchor; they give way
+  after the open-loops list when the 1,500 char cap is hit.
+- Setting `topic_notes` (default on); `MEMORY_LEDGER_NO_TOPIC_NOTES=1` forces it off.
 
 ## Measured, not guessed
 
