@@ -59,9 +59,11 @@ def main():
     # only a topic name still gets the ask. Pointer and metadata only, no model call;
     # any failure leaves the capture below exactly as it was.
     ask = ""
+    con = None   # one connection for the whole hook
     if prompt:
         try:
-            ask = C.graph.topic_ask(C.connect(), prompt, sid, cwd)
+            con = C.connect()
+            ask = C.graph.topic_ask(con, prompt, sid, cwd)
         except Exception:
             ask = ""
     cold = False
@@ -73,14 +75,14 @@ def main():
         # `cold` realm instead of dropped.
         cold = C.noise_mode() == "cold"
         try:
-            con = C.connect()
+            con = con or C.connect()
             C.record_noise(con, sid, cwd, why, cold)
         except Exception:
             return _say(ask)
         if not cold:
             return _say(ask)
     try:
-        con = C.connect()
+        con = con or C.connect()
         # The turn belongs to an AGENT, and that agent to this session's
         # conversation (§2k) — so a branch is always walkable from the root, and
         # a subagent's discarded alternative never dies with its branch.

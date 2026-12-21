@@ -5422,7 +5422,7 @@ def _topic_row(con, topic_id: str):
 def _git_out(cwd: str, *argv: str) -> str:
     try:
         r = subprocess.run(["git", "-C", cwd, *argv], capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=2)
+                           encoding="utf-8", errors="replace", timeout=1)
         return r.stdout.strip() if r.returncode == 0 else ""
     except Exception:
         return ""
@@ -5894,6 +5894,12 @@ def topic_ask(con, prompt: str, sid: str, cwd: str) -> str:
     Once per session; counts the ask on each topic named."""
     if not sid or not flag("topic_notes") or os.environ.get("MEMORY_LEDGER_REQUEST_ID") \
             or os.environ.get("AQ_QUEST_ID", "").strip():
+        return ""
+    # Cheap read-only check first: every prompt after the first stops here, with
+    # no topic load, no write and no git call.
+    seen = con.execute("SELECT json_extract(props,'$.topic_checked') FROM nodes WHERE id=?",
+                       (_conv_id(sid),)).fetchone()
+    if seen and seen[0]:
         return ""
     topics = open_topics(con)
     if not topics:

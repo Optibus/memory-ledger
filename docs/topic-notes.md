@@ -139,6 +139,9 @@ at most two due topics, one unwrapped topic, one re-anchor.
 - The check is "first prompt of a session": a session whose first prompt names no
   topic is never asked later. A session that saves or binds a topic is marked as
   already asked, so a wrap never triggers the ask on the next prompt.
+- Every prompt after the first costs one read-only lookup: a session already checked
+  stops there, with no topic load, no write and no git call. Git calls (first prompt
+  only) time out after 1 second each.
 - A title or alias shorter than 3 characters never matches (it would hit ordinary words).
 - `topic-lint` wants `- none` in an empty section and accepts `-` or the em dash before the date.
   The earliest waiting date reads only that trailing date, so a date in the "who / what"
