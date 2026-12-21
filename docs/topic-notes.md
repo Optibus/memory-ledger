@@ -141,6 +141,10 @@ at most two due topics, one unwrapped topic, one re-anchor.
   already asked, so a wrap never triggers the ask on the next prompt.
 - A title or alias shorter than 3 characters never matches (it would hit ordinary words).
 - `topic-lint` wants `- none` in an empty section and accepts `-` or the em dash before the date.
+  The earliest waiting date reads only that trailing date, so a date in the "who / what"
+  part never counts.
+- `topic-delta` keeps the newest captures when the budget runs out and drops the oldest.
+  `--budget 0` means zero, not the default.
 - The brief shows lines for waiting items due, unwrapped work and the re-anchor; they give way
   after the open-loops list when the 1,500 char cap is hit. The same cap holds when there
   are no open loops.

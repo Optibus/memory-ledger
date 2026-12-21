@@ -5599,7 +5599,11 @@ def _topic_earliest_waiting(text: str) -> str:
     for ln in lines[start + 1:]:
         if ln.startswith("## "):
             break
-        dates += [d for d in _DATE_RE.findall(ln) if _valid_date(d)]
+        # Only the trailing due date counts, same split as topic-lint: a date in
+        # the "who / what" part is not when the ball comes back.
+        tail = re.split(r"\s[—-]\s", ln)[-1].strip()
+        if _DATE_RE.fullmatch(tail) and _valid_date(tail):
+            dates.append(tail)
     return min(dates) if dates else ""
 
 
@@ -5685,22 +5689,29 @@ def cmd_topic_delta(args):
     d = _node_dict(row)
     since = d["props"].get("wrapped_at") or ""
     sids = _topic_session_ids(con, args.id)
-    budget = int(args.budget or READ_BUDGET)
-    items, used, total = [], 0, 0
+    budget = READ_BUDGET if args.budget is None else int(args.budget)
+    items, used, total, full = [], 0, 0, False
     if sids:
         marks = ",".join("?" * len(sids))
+        # Newest first: when the budget runs out, the oldest captures are the ones
+        # dropped. Stop at the first that does not fit, then put back in order.
         for r in con.execute(
                 "SELECT created, title, body, props FROM nodes WHERE type='capture' AND created > ?"
-                f" AND json_extract(props,'$.session_id') IN ({marks}) ORDER BY created",
+                f" AND json_extract(props,'$.session_id') IN ({marks}) ORDER BY created DESC, rowid DESC",
                 (since, *sids)):
             total += 1
+            if full:
+                continue
             role = _parse_props(r["props"]).get("role", "")
             text = " ".join(((r["body"] or r["title"] or "")).split())[:240]
             line = {"at": r["created"], "role": role, "text": text}
             cost = len(json.dumps(line, ensure_ascii=False))
-            if used + cost <= budget:
-                items.append(line)
-                used += cost
+            if used + cost > budget:
+                full = True
+                continue
+            items.append(line)
+            used += cost
+        items.reverse()
     out({"ok": True, "id": args.id, "since": since, "sessions": len(sids),
          "chars": used, "budget": budget, "of": total, "truncated": len(items) < total,
          "items": items,
