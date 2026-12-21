@@ -5523,30 +5523,51 @@ def topic_matches(con, text: str, cwd: str = "", topics=None) -> list:
     return named + by_cwd
 
 
+TOPIC_SESSION_RECENT_H = 12   # fallback binding: only sessions active this recently
+
+
 def _topic_session(con, args_session, cwd):
-    """The conversation a command should bind: --session, else the newest open
-    conversation recorded for this cwd. Returns the conversation row or None."""
-    if args_session:
-        return con.execute("SELECT * FROM nodes WHERE id=?",
-                           (_conv_id(args_session),)).fetchone() or None
+    """The conversation a command should bind, as (row, note). `--session` wins.
+    Without it: the one open conversation active in the last 12 hours whose cwd is
+    the same repo (or the same folder outside a repo). None or several -> no row,
+    and a note saying why, so the caller can report it instead of guessing."""
+    sid = (args_session or "").strip()
+    if sid.startswith("$"):            # an unexpanded ${CLAUDE_SESSION_ID}
+        sid = ""
+    if sid:
+        row = con.execute("SELECT * FROM nodes WHERE id=?", (_conv_id(sid),)).fetchone()
+        return (row, "") if row else (None, f"no conversation recorded for session {sid}")
     if not cwd:
-        return None
+        return None, "no --session and no working directory; pass --session"
+    here = os.path.realpath(cwd)
+    root = os.path.realpath(_git_out(cwd, "rev-parse", "--show-toplevel") or here)
+    since = (datetime.now(timezone.utc) - timedelta(hours=TOPIC_SESSION_RECENT_H)).isoformat(timespec="seconds")
+    hits = []
     for r in con.execute("SELECT * FROM nodes WHERE type='conversation' AND status!='done'"
-                         " ORDER BY updated DESC LIMIT 20"):
-        if _parse_props(r["props"]).get("cwd") == cwd:
-            return r
-    return None
+                         " AND updated >= ? ORDER BY updated DESC LIMIT 50", (since,)):
+        c = _parse_props(r["props"]).get("cwd") or ""
+        if not c:
+            continue
+        c = os.path.realpath(c)
+        if c == here or c == root or c.startswith(root.rstrip(os.sep) + os.sep):
+            hits.append(r)
+    if len(hits) == 1:
+        return hits[0], ""
+    if not hits:
+        return None, f"no open session found for {root}; pass --session"
+    return None, f"{len(hits)} open sessions in {root}; pass --session to pick one"
 
 
-def _bind_topic_session(con, topic_id: str, args_session, cwd) -> str:
+def _bind_topic_session(con, topic_id: str, args_session, cwd) -> tuple:
     """Link the session's conversation to the topic (edge `about`) and mark the
-    session as already asked, so the ask never fires after a wrap or an answer."""
-    row = _topic_session(con, args_session, cwd)
+    session as already asked, so the ask never fires after a wrap or an answer.
+    Returns (conversation id, "") or ("", why nothing was bound)."""
+    row, why = _topic_session(con, args_session, cwd)
     if not row:
-        return ""
+        return "", why
     api_link(con, row["id"], topic_id, "about")
     api_update_node(con, row["id"], props_patch={"topic_checked": now(), "topic": topic_id})
-    return row["id"]
+    return row["id"], ""
 
 
 def topic_lint_text(text: str) -> list:
@@ -5649,10 +5670,13 @@ def cmd_topic_save(args):
         res = api_create_node(con, TOPIC_TYPE, title, "", props, "open", "", "", tid)
     if not res.get("ok"):
         out(res); return
-    bound = _bind_topic_session(con, tid, args.session, cwd)
-    out({"ok": True, "id": tid, "path": str(path), "waiting_due": due,
-         "tokens_est": props["tokens_est"], "bound_session": bound or None,
-         "findings": topic_lint_text(text)})
+    bound, why = _bind_topic_session(con, tid, args.session, cwd)
+    res = {"ok": True, "id": tid, "path": str(path), "waiting_due": due,
+           "tokens_est": props["tokens_est"], "bound_session": bound or None,
+           "findings": topic_lint_text(text)}
+    if not bound:
+        res["not_bound"] = why
+    out(res)
 
 
 def cmd_topic_find(args):
@@ -5677,9 +5701,12 @@ def cmd_topic_bind(args):
     if args.choice == "recover":
         patch["last_recover_tokens"] = p.get("tokens_est", 0)
     api_update_node(con, args.id, props_patch=patch)
-    bound = _bind_topic_session(con, args.id, args.session, args.cwd or os.getcwd())
-    out({"ok": True, "id": args.id, "choice": args.choice, "path": p.get("path", ""),
-         "bound_session": bound or None})
+    bound, why = _bind_topic_session(con, args.id, args.session, args.cwd or os.getcwd())
+    res = {"ok": True, "id": args.id, "choice": args.choice, "path": p.get("path", ""),
+           "bound_session": bound or None}
+    if not bound:
+        res["not_bound"] = why
+    out(res)
 
 
 def cmd_topic_delta(args):
@@ -7840,7 +7867,7 @@ def build_parser():
     a.add_argument("--aliases", help="comma-separated; matched as whole phrases")
     a.add_argument("--waiting-due", dest="waiting_due",
                    help="earliest waiting date YYYY-MM-DD (default: read from the file)")
-    a.add_argument("--session", help="session id to bind (default: newest open one for the cwd)")
+    a.add_argument("--session", help="session id to bind (default: the one open session in this repo)")
     a.add_argument("--cwd", help="working directory (default: the current one)")
 
     a = sub.add_parser("topic-find", description="Resolve a topic from text or from the working directory.")

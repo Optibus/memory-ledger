@@ -112,7 +112,7 @@ at most two due topics, one unwrapped topic, one re-anchor.
 
 | Command | Purpose |
 |---|---|
-| `topic-save --title T [--aliases a,b] [--waiting-due YYYY-MM-DD] [--id ID] [--session S] [--cwd P]` | create or update the pointer after the file is written; records repo, branch, wrap time, size; lints; binds the session. `--waiting-due` defaults to the earliest date in the file's Waiting on section. `--session` defaults to the newest open conversation recorded for the cwd; the ask line passes the session id to `topic-bind` explicitly |
+| `topic-save --title T [--aliases a,b] [--waiting-due YYYY-MM-DD] [--id ID] [--session S] [--cwd P]` | create or update the pointer after the file is written; records repo, branch, wrap time, size; lints; binds the session. `--waiting-due` defaults to the earliest date in the file's Waiting on section. `--session` defaults to the one open session active in the last 12 hours in the same repo (or folder); none or several binds nothing and the reply says why in `not_bound`. The ask line and the wrap skill pass the session id explicitly |
 | `topic-find "<text>"` | resolve a topic from text or from the working directory |
 | `topic-bind --id ID --choice recover\|fresh` | record the answer to the ask and bind the session |
 | `topic-delta --id ID [--budget N]` | captures since the last wrap |
@@ -148,6 +148,10 @@ at most two due topics, one unwrapped topic, one re-anchor.
 - The brief shows lines for waiting items due, unwrapped work and the re-anchor; they give way
   after the open-loops list when the 1,500 char cap is hit. The same cap holds when there
   are no open loops.
+- Binding never guesses. The wrap skill passes `--session ${CLAUDE_SESSION_ID}` (Claude
+  Code fills it in). Without `--session`, the session is bound only when exactly one
+  open session in the same repo was active in the last 12 hours, matched from any
+  subfolder. Otherwise `topic-save` / `topic-bind` bind nothing and say why in `not_bound`.
 - `topic-save` refuses a title with no letters or digits (it would name no folder).
 - `topic-close` moves only a folder that sits directly under the topics folder, never
   `_archive` itself. It records the new path first, then marks the topic done. Any
