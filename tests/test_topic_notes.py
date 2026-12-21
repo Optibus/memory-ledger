@@ -23,6 +23,7 @@ import pytest
 ROOT = Path(__file__).resolve().parent.parent
 GRAPH_PY = ROOT / "scripts" / "graph.py"
 CAPTURE_HOOK = ROOT / "hooks" / "capture_prompt.py"
+BRIEF_HOOK = ROOT / "hooks" / "open_loops_brief.py"
 UTF8 = "utf-8"
 SECRET = "SECRET-NOTES-CONTENT-7731"
 NOTES = f"""# Route planner
@@ -146,3 +147,24 @@ def test_topic_close_on_a_folder_outside_the_topics_dir_is_a_json_error_and_move
     assert closed["ok"] is False and closed.get("error")
     assert live.read_text(encoding=UTF8) == NOTES
     assert [t["title"] for t in brain.g("topics")["topics"]] == ["Route planner"]
+
+
+def _after_compaction(brain, session: str) -> str:
+    p = subprocess.run([sys.executable, str(BRIEF_HOOK)], capture_output=True, text=True,
+                       encoding=UTF8, errors="replace", env=brain.env,
+                       input=json.dumps({"session_id": session, "cwd": "/tmp", "source": "compact"}))
+    return json.loads(p.stdout)["hookSpecificOutput"]["additionalContext"] if p.stdout.strip() else ""
+
+
+def test_after_compaction_a_fresh_session_is_not_told_the_notes_were_recovered(brain):
+    saved = brain.save_topic()
+    brain.say("s-fresh", "Let's carry on with the route planner work from last week please")
+    assert brain.g("topic-bind", "--id", "topic_route-planner", "--choice", "fresh",
+                   "--session", "s-fresh")["bound_session"]
+    fresh = _after_compaction(brain, "s-fresh")
+    assert 'on topic "Route planner"' in fresh
+    assert "recovered" not in fresh and saved["path"] not in fresh
+
+    brain.say("s-rec", "Let's carry on with the route planner work from last week please")
+    brain.g("topic-bind", "--id", "topic_route-planner", "--choice", "recover", "--session", "s-rec")
+    assert saved["path"] in _after_compaction(brain, "s-rec")

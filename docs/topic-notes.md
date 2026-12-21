@@ -154,6 +154,9 @@ at most two due topics, one unwrapped topic, one re-anchor.
 - The wrap turn does not flag its own topic as unwrapped. The session that ran the wrap
   may add up to 3 captures after it (the wrap reply, a closing "thanks", its answer)
   before they count. Captures from any other bound session count from the first one.
+- The session keeps how it got its topic (`topic_choice`: recover, fresh or wrap). The
+  re-anchor after compaction words its line from it. A fresh session is told only that it
+  is on the topic: no path, no "recovered", no invite to read the notes.
 - Binding never guesses. The wrap skill passes `--session ${CLAUDE_SESSION_ID}` (Claude
   Code fills it in). Without `--session`, the session is bound only when exactly one
   open session in the same repo was active in the last 12 hours, matched from any

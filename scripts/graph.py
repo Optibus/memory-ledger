@@ -5576,15 +5576,18 @@ def _topic_session(con, args_session, cwd):
     return None, f"{len(hits)} open sessions in {root}; pass --session to pick one"
 
 
-def _bind_topic_session(con, topic_id: str, args_session, cwd) -> tuple:
+def _bind_topic_session(con, topic_id: str, args_session, cwd, choice: str) -> tuple:
     """Link the session's conversation to the topic (edge `about`) and mark the
     session as already asked, so the ask never fires after a wrap or an answer.
+    `choice` (recover | fresh | wrap) is kept on the conversation so the re-anchor
+    after compaction says what really happened in this session.
     Returns (conversation id, "") or ("", why nothing was bound)."""
     row, why = _topic_session(con, args_session, cwd)
     if not row:
         return "", why
     api_link(con, row["id"], topic_id, "about")
-    api_update_node(con, row["id"], props_patch={"topic_checked": now(), "topic": topic_id})
+    api_update_node(con, row["id"], props_patch={"topic_checked": now(), "topic": topic_id,
+                                                 "topic_choice": choice})
     return row["id"], ""
 
 
@@ -5689,7 +5692,7 @@ def cmd_topic_save(args):
         res = api_create_node(con, TOPIC_TYPE, title, "", props, "open", "", "", tid)
     if not res.get("ok"):
         out(res); return
-    bound, why = _bind_topic_session(con, tid, args.session, cwd)
+    bound, why = _bind_topic_session(con, tid, args.session, cwd, "wrap")
     own = con.execute("SELECT json_extract(props,'$.session_id') FROM nodes WHERE id=?",
                       (bound,)).fetchone() if bound else None
     api_update_node(con, tid, props_patch={"wrap_session": (own[0] if own else "") or ""})
@@ -5723,7 +5726,8 @@ def cmd_topic_bind(args):
     if args.choice == "recover":
         patch["last_recover_tokens"] = p.get("tokens_est", 0)
     api_update_node(con, args.id, props_patch=patch)
-    bound, why = _bind_topic_session(con, args.id, args.session, args.cwd or os.getcwd())
+    bound, why = _bind_topic_session(con, args.id, args.session, args.cwd or os.getcwd(),
+                                     args.choice)
     res = {"ok": True, "id": args.id, "choice": args.choice, "path": p.get("path", ""),
            "bound_session": bound or None}
     if not bound:
@@ -5920,13 +5924,23 @@ def topic_brief_lines(con, sid: str, cwd: str, source: str) -> list:
         return []
     lines, used = [], set()
     if source == "compact" and sid:
-        row = con.execute("SELECT id FROM nodes WHERE id=?", (_conv_id(sid),)).fetchone()
+        row = con.execute("SELECT id, props FROM nodes WHERE id=?", (_conv_id(sid),)).fetchone()
         if row:
+            choice = _parse_props(row["props"]).get("topic_choice") or ""
             for d in topics:
                 if row["id"] in [r[0] for r in con.execute(
                         "SELECT src FROM edges WHERE dst=? AND rel='about'", (d["id"],))]:
-                    lines.append(f'- This session is on topic "{d["title"][:50]}": notes at '
-                                 f'{d["props"].get("path", "")} (already recovered; re-read only if needed).')
+                    head = f'- This session is on topic "{d["title"][:50]}"'
+                    path = d["props"].get("path", "")
+                    if choice == "fresh":
+                        # The user chose not to load the notes: no path, no invite.
+                        lines.append(f"{head} (started fresh; its notes were not read).")
+                    elif choice == "recover":
+                        lines.append(f"{head}: notes at {path} (recovered earlier; re-read only if needed).")
+                    elif choice == "wrap":
+                        lines.append(f"{head}: notes at {path} (written by this session's wrap).")
+                    else:
+                        lines.append(f"{head}: notes at {path} (ask before reading).")
                     used.add(d["id"])
                     break
     today = datetime.now().date().isoformat()
