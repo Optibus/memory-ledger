@@ -169,6 +169,13 @@ at most two due topics, one unwrapped topic, one re-anchor.
 - A session is on one topic at a time: binding it to a topic drops its link to any
   other topic.
 - `topic-save` refuses a title with no letters or digits (it would name no folder).
+- Re-saving a closed topic reopens it on the new file under `topics/<slug>/` and clears
+  its close marks (done time, close note, archive time).
+- `topic-bind` refuses a closed topic. It counts the recover / fresh answer only when a
+  session was really bound.
+- The first prompt marks the session as checked even when no topic exists yet, so a topic
+  saved later in the session never triggers the ask.
+- `topics --budget 0` means zero, not the default.
 - `topic-close` moves only a folder that sits directly under the topics folder, never
   `_archive` itself. It records the new path first, then marks the topic done. Any
   failure is a JSON error and the topic stays open.

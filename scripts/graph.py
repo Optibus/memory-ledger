@@ -5703,6 +5703,10 @@ def cmd_topic_save(args):
              "asks": old.get("asks", 0), "recover": old.get("recover", 0),
              "fresh": old.get("fresh", 0),
              "last_recover_tokens": old.get("last_recover_tokens", 0)}
+    if cur and cur["status"] == "done":
+        # Re-saving a closed topic reopens it on the new live file (path above):
+        # the close marks no longer apply.
+        props.update(completed_at=None, completion_note=None, archived_at=None)
     if cur:
         res = api_update_node(con, tid, title=title or None, status="open", props_patch=props)
     else:
@@ -5738,16 +5742,21 @@ def cmd_topic_bind(args):
     if not row:
         out({"ok": False, "error": f"no topic {args.id}"}); return
     d = _node_dict(row)
+    if d["status"] == "done":
+        out({"ok": False, "error": f"topic {args.id} is closed; topic-save --id {args.id}"
+             " reopens it"}); return
     p = d["props"]
-    patch = {args.choice: p.get(args.choice, 0) + 1}
-    if args.choice == "recover":
-        patch["last_recover_tokens"] = p.get("tokens_est", 0)
-    api_update_node(con, args.id, props_patch=patch)
     bound, why = _bind_topic_session(con, args.id, args.session, args.cwd or os.getcwd(),
                                      args.choice)
     res = {"ok": True, "id": args.id, "choice": args.choice, "path": p.get("path", ""),
            "bound_session": bound or None}
-    if not bound:
+    if bound:
+        # Counted only when the answer really landed on a session.
+        patch = {args.choice: p.get(args.choice, 0) + 1}
+        if args.choice == "recover":
+            patch["last_recover_tokens"] = p.get("tokens_est", 0)
+        api_update_node(con, args.id, props_patch=patch)
+    else:
         res["not_bound"] = why
     out(res)
 
@@ -5816,7 +5825,7 @@ def cmd_topics(args):
     if not args.all:
         rows = [d for d in rows if d["status"] != "done"]
     rows.sort(key=lambda d: (not d["props"].get("waiting_due"), d["props"].get("waiting_due") or ""))
-    budget = int(args.budget or READ_BUDGET)
+    budget = READ_BUDGET if args.budget is None else int(args.budget)
     today = datetime.now().date().isoformat()
     items, used = [], 0
     for d in rows[: int(args.limit or 50)]:
@@ -5918,16 +5927,18 @@ def topic_ask(con, prompt: str, sid: str, cwd: str) -> str:
                        (_conv_id(sid),)).fetchone()
     if seen and seen[0]:
         return ""
-    topics = open_topics(con)
-    if not topics:
-        return ""
     conv = api_conversation(con, sid, cwd=cwd)
     if not conv.get("ok"):
         return ""
     cid = conv["node"]["id"]
     if conv["node"]["props"].get("topic_checked"):
         return ""
+    # Marked even with no topics: a topic saved later in this session must not
+    # trigger the ask on a later prompt (the check is "first prompt" only).
     api_update_node(con, cid, props_patch={"topic_checked": now()})
+    topics = open_topics(con)
+    if not topics:
+        return ""
     found = topic_matches(con, prompt, cwd, topics)[:TOPIC_ASK_MAX]
     if not found:
         return ""

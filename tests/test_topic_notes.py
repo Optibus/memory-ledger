@@ -168,3 +168,16 @@ def test_after_compaction_a_fresh_session_is_not_told_the_notes_were_recovered(b
     brain.say("s-rec", "Let's carry on with the route planner work from last week please")
     brain.g("topic-bind", "--id", "topic_route-planner", "--choice", "recover", "--session", "s-rec")
     assert saved["path"] in _after_compaction(brain, "s-rec")
+
+
+def test_a_closed_topic_cannot_be_bound_and_a_re_save_reopens_it_on_the_live_file(brain):
+    brain.save_topic()
+    brain.g("topic-close", "--id", "topic_route-planner")
+    brain.say("s-closed", "Let's carry on with the route planner work from last week please")
+    refused = brain.g("topic-bind", "--id", "topic_route-planner", "--choice", "recover",
+                      "--session", "s-closed")
+    assert refused["ok"] is False
+    reopened = brain.save_topic()
+    assert reopened["path"] == str(brain.home / "topics" / "route-planner" / "NOTES.md")
+    listed = brain.g("topics")["topics"]
+    assert [(t["title"], t["path"]) for t in listed] == [("Route planner", reopened["path"])]
