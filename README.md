@@ -165,6 +165,7 @@ off switch, since the bootstrap hook recreates it on the next session; see
 | `add-task` | Create a task **and** break it into micro-steps. |
 | `complete-task` | Mark a task done → move to the archive (never delete). |
 | `follow-up` | Surface every open loop (tasks, PRs, emails, messages) and drive it toward closed. |
+| `wrap` | End a session on a topic: one short local `NOTES.md` plus a pointer node. A later session that names the topic is asked "recover the notes or start fresh?" before any of it is read. See [topic notes](docs/topic-notes.md). |
 | `learn-skill` | Grow a new skill at runtime, recall it, reinforce it (neuroplasticity). |
 | `visualize` | Open the live brain UI in the browser — graph **map**, query **dashboard**, **skills** trees + rule catalogue (filterable), and **settings**. |
 | `remind` | Set a real alarm (scheduled routine) that DMs you on Slack. |

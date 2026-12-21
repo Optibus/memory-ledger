@@ -26,8 +26,8 @@ Code and is silently dropped. Measured 2026-07-27, revised 2026-10-02:
 
 | Hook | Injected into context | Latency |
 |---|---|---|
-| `UserPromptSubmit` | **nothing** by default. With the opt-in `prompt_recall` setting, at most 2 snippets of ≤200 chars (~110 tokens), only on prompts that clearly match a node | 64 ms |
-| `SessionStart` | **~1.1 KB** (~290 tokens; "capture is on" once, plus the open-loops brief, capped at 6 loops, only overdue or not stale ones, and at 1,500 chars in all so it does not grow with the graph). Sits in the cached prefix | 185 ms |
+| `UserPromptSubmit` | **nothing** by default. With the opt-in `prompt_recall` setting, at most 2 snippets of ≤200 chars (~110 tokens), only on prompts that clearly match a node. Once, on the first prompt of a session that names a saved topic, or whose repo and non-default branch match one (§2m), one ask line of ~400-700 chars (~100-175 tokens) | 64 ms; a first prompt with saved topics may add up to 4 git calls at 1 s timeout each (worst case ~4 s, normally a few ms) |
+| `SessionStart` | **~1.1 KB** (~290 tokens; "capture is on" once, plus the open-loops brief, capped at 6 loops, only overdue or not stale ones, and at 1,500 chars in all so it does not grow with the graph; topic notes add at most five short lines, header included, inside that cap, §2m). Sits in the cached prefix | 185 ms |
 | `Stop` | **nothing** (writes only) | 57 ms |
 
 "Capture is on, don't re-store the turn" is said once per session, in the
@@ -213,6 +213,10 @@ Commands:
 | `rule-proposals [--status proposed\|accepted\|rejected\|all] [--budget CHARS]` | List proposals with counts and evidence snippets, budgeted. Readable while the switch is off. |
 | `accept-rule --id X [--title T] [--text T]` | Turn a proposal into an active `rule`: `source: learned`, precedence 50, linked `learned-from` to the proposal and the prompts that taught it. The only road from a proposal to a rule. |
 | `reject-rule --id X [--reason R]` | Mark a proposal `rejected`. It is **kept**, and the cluster is not proposed again, even reworded. |
+| `topic-save --title T [--aliases a,b] [--waiting-due D] [--id ID] [--session S] [--cwd P]` | Topic notes (§2m): create or update the pointer after `NOTES.md` was written; records repo, branch, wrap time, size, earliest waiting date; lints; binds the session given by `--session` (without it nothing is bound and `not_bound` says why); with no notes file yet, replies with the `path` to write. The node body stays empty. |
+| `topic-find "text" [--cwd P]` / `topics [--all]` | Resolve a topic from text or the working directory / list open topics with last wrap, next waiting date, due and unwrapped flags, path. Budgeted. |
+| `topic-bind --id ID --choice recover\|fresh` / `topic-delta --id ID [--budget N]` | Record the answer to the ask and bind the session / the captures of bound sessions since the last wrap, budgeted. |
+| `topic-lint --id ID \| --path P` / `topic-close --id ID` | Check a notes file / mark the topic done and archive its folder to `topics/_archive/`. |
 | `park [--body TEXT] [--title T] [--about ID] [--area A]` | **Move context OUT of the window** (§2j): stores the blob (stdin or `--body`) and returns a tiny receipt, so the model can drop the content. |
 | `unpark --id ID [--offset N] [--chars N]` | Read parked context back, whole or sliced. |
 | `resume [--budget CHARS] [--days N] [--limit N]` | **Rehydrate after `/clear`** (§2j) — the thread that was in play, what's parked, what's open, inside a budget. No model call. |
@@ -1110,6 +1114,24 @@ answers **as the owner**, through the owner's own MCP servers, using the
 
 ---
 
+## 2m. Topic notes — ask before reading, never copy
+
+A topic is one local file, `<home>/topics/<slug>/NOTES.md` (the `topics_dir`
+setting moves it), written by the `wrap` skill, plus a `topic` node that only
+points at it. Design: [`docs/topic-notes.md`](docs/topic-notes.md).
+
+- **Ask before reading.** When context says topic notes match the session, ask the
+  user "recover the notes or start fresh?" first. Do not read the file, and do not
+  act on the topic, until they answer. Recover: read it, run `topic-bind --choice
+  recover`, reply in a few lines. Fresh: leave it unread, run `topic-bind --choice fresh`.
+- **No duplication.** The notes live in the file only. Never copy them into a `note`,
+  `decision` or the topic node's body, and never restate in them what a linked
+  ticket, PR, doc or thread already says: link it.
+- **Local only.** Never run git on, commit, or upload the notes folder. `topic-close`
+  archives to `topics/_archive/`; nothing is deleted.
+- **Off switch.** `topic_notes` setting (on by default) or `MEMORY_LEDGER_NO_TOPIC_NOTES=1`.
+  The ask is skipped in respond sessions and Agent Quest quests.
+
 ## 3. Vocabulary
 
 **Node types:** `person`, `task`, `subtask`, `requirement`, `decision`,
@@ -1118,7 +1140,7 @@ answers **as the owner**, through the owner's own MCP servers, using the
 `area` (domain hub), `node-type` (one per node type, the skill tree's read/write
 target, §5a), `rule-snapshot` (a verbatim copy of a rule, §5b.3), `rule-proposal` (a learned-rules
 detector's finding awaiting accept/reject, §2i — never a `rule` until accepted),
-`quote`, `parked` (context moved out of the window, §2j),
+`quote`, `parked` (context moved out of the window, §2j), `topic` (a pointer to one local `NOTES.md`, never its content, §2m),
 `rule` (a convention, §2i), `spec` (a genome
 blueprint, §2i), `process`, the stateful trackables `pr`, `email`, `message`, and
 `request` (one Slack/Jira mention that summoned the brain, §2l), and `usage-week`

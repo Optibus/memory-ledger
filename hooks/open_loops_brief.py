@@ -136,6 +136,21 @@ def recent_sessions_block():
         return ""
 
 
+def topic_lines():
+    """Topic notes (docs/topic-notes.md): up to two waiting items due, one unwrapped
+    topic, and on `compact` one re-anchor for a session bound to a topic. Pointer
+    lines only, never any file content. Empty when the feature is off or anything
+    goes wrong: the brief must not depend on it."""
+    try:
+        sys.path.insert(0, os.path.join(root, "hooks"))
+        import _capture as C
+        return C.graph.topic_brief_lines(
+            C.connect(), _stdin.get("session_id") or "", _stdin.get("cwd") or "",
+            _stdin.get("source") or "")
+    except Exception:
+        return []
+
+
 def revived_lines():
     """What became possible again since we last looked.
 
@@ -303,9 +318,17 @@ if not n:
     rev = revived_lines()
     note = "[memory-ledger] State: no open loops — all clear." + tracked_line
     note += recent_sessions_block()
-    if rev:
-        note += ("\nBecame possible again (the condition that blocked these no "
-                 "longer holds — offer them, don't resume them):\n" + "\n".join(rev))
+    tl = topic_lines()
+    rev_block = ("\nBecame possible again (the condition that blocked these no "
+                 "longer holds — offer them, don't resume them):\n" + "\n".join(rev)) if rev else ""
+    # Same cap as the loops path: the topic lines give way first.
+    while tl and len(CAPTURE_ON) + 1 + len(note + "\n" + "\n".join(tl) + rev_block) > BRIEF_MAX_CHARS:
+        tl.pop()
+        if len(tl) == 1:      # a header with no line under it
+            tl = []
+    if tl:
+        note += "\n" + "\n".join(tl)
+    note += rev_block
     emit(note, RECENT_IDS)
     sys.exit(0)
 
@@ -359,6 +382,7 @@ revived_block = ("\nBecame possible again (a condition that blocked these no lon
                  if revived else "")
 
 recent_block = recent_sessions_block()
+topic_block_lines = topic_lines()
 
 
 def build_msg(loop_lines):
@@ -372,11 +396,20 @@ def build_msg(loop_lines):
         + focus_block
         + revived_block
         + recent_block
+        + ("\n" + "\n".join(topic_block_lines) if topic_block_lines else "")
         + "\n(full list: open-loops \u00b7 thread + parked: resume \u00b7 park to offload context)"
     )
 
 
-# Cut the loops list first (the note about hidden loops goes last of all).
+# The topic lines give way first (same as the no-loops path), so an overdue loop
+# is never cut while a topic line stays.
+while (len(CAPTURE_ON) + 1 + len(build_msg(lines + hidden_note())) > BRIEF_MAX_CHARS
+       and topic_block_lines):
+    topic_block_lines.pop()
+    if len(topic_block_lines) == 1:      # a header with no line under it
+        topic_block_lines.clear()
+# Still over: cut the loops list (the note about hidden loops goes last of all;
+# "In play" and "Recent sessions" are never cut).
 while (len(CAPTURE_ON) + 1 + len(build_msg(lines + hidden_note())) > BRIEF_MAX_CHARS
        and lines):
     lines.pop()
