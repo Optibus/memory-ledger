@@ -27,7 +27,7 @@ Code and is silently dropped. Measured 2026-07-27, revised 2026-10-02:
 | Hook | Injected into context | Latency |
 |---|---|---|
 | `UserPromptSubmit` | **nothing** by default. With the opt-in `prompt_recall` setting, at most 2 snippets of ≤200 chars (~110 tokens), only on prompts that clearly match a node. Once, on the first prompt of a session that names a saved topic, or whose repo and non-default branch match one (§2m), one ask line of ~400-700 chars (~100-175 tokens) | 64 ms; a first prompt with saved topics may add up to 4 git calls at 1 s timeout each (worst case ~4 s, normally a few ms) |
-| `SessionStart` | **~1.1 KB** (~290 tokens; "capture is on" once, plus the open-loops brief, capped at 6 loops, only overdue or not stale ones, and at 1,500 chars in all so it does not grow with the graph; topic notes add at most four short lines inside that cap, §2m). Sits in the cached prefix | 185 ms |
+| `SessionStart` | **~1.1 KB** (~290 tokens; "capture is on" once, plus the open-loops brief, capped at 6 loops, only overdue or not stale ones, and at 1,500 chars in all so it does not grow with the graph; topic notes add at most five short lines, header included, inside that cap, §2m). Sits in the cached prefix | 185 ms |
 | `Stop` | **nothing** (writes only) | 57 ms |
 
 "Capture is on, don't re-store the turn" is said once per session, in the
@@ -213,7 +213,7 @@ Commands:
 | `rule-proposals [--status proposed\|accepted\|rejected\|all] [--budget CHARS]` | List proposals with counts and evidence snippets, budgeted. Readable while the switch is off. |
 | `accept-rule --id X [--title T] [--text T]` | Turn a proposal into an active `rule`: `source: learned`, precedence 50, linked `learned-from` to the proposal and the prompts that taught it. The only road from a proposal to a rule. |
 | `reject-rule --id X [--reason R]` | Mark a proposal `rejected`. It is **kept**, and the cluster is not proposed again, even reworded. |
-| `topic-save --title T [--aliases a,b] [--waiting-due D] [--id ID] [--session S] [--cwd P]` | Topic notes (§2m): create or update the pointer after `NOTES.md` was written; records repo, branch, wrap time, size, earliest waiting date; lints; binds the session (`--session`, else the one open session in this repo; otherwise `not_bound` says why). The node body stays empty. |
+| `topic-save --title T [--aliases a,b] [--waiting-due D] [--id ID] [--session S] [--cwd P]` | Topic notes (§2m): create or update the pointer after `NOTES.md` was written; records repo, branch, wrap time, size, earliest waiting date; lints; binds the session given by `--session` (without it nothing is bound and `not_bound` says why); with no notes file yet, replies with the `path` to write. The node body stays empty. |
 | `topic-find "text" [--cwd P]` / `topics [--all]` | Resolve a topic from text or the working directory / list open topics with last wrap, next waiting date, due and unwrapped flags, path. Budgeted. |
 | `topic-bind --id ID --choice recover\|fresh` / `topic-delta --id ID [--budget N]` | Record the answer to the ask and bind the session / the captures of bound sessions since the last wrap, budgeted. |
 | `topic-lint --id ID \| --path P` / `topic-close --id ID` | Check a notes file / mark the topic done and archive its folder to `topics/_archive/`. |
