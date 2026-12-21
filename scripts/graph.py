@@ -5458,11 +5458,18 @@ TOPIC_WRAP_GRACE = 3   # captures the wrapping session may add after its wrap (t
 
 
 def _topic_since(props: dict) -> tuple:
-    """SQL cutoff for "after the last wrap": the capture rowid recorded at the wrap
-    (exact, no same-second loss), else the wrap time for topics saved before that."""
-    if props.get("wrap_rowid") is not None:
-        return "rowid > ?", int(props["wrap_rowid"])
-    return "created > ?", props.get("wrapped_at") or ""
+    """SQL cutoff for "after the last wrap", as (condition, params). Captures
+    newer than the wrap time, plus those in the wrap's own second that were not
+    there yet at the wrap (`wrap_ids` lists the ones that were). Clock plus ids,
+    never rowid: SQLite may reuse a rowid after a delete. Topics saved before
+    `wrap_ids` existed fall back to the wrap time alone."""
+    at = props.get("wrapped_at") or ""
+    ids = props.get("wrap_ids")
+    if ids is None:
+        return "created > ?", (at,)
+    marks = ",".join("?" * len(ids))
+    tail = f" AND id NOT IN ({marks})" if ids else ""
+    return f"(created > ? OR (created = ?{tail}))", (at, at, *ids)
 
 
 def _topic_unwrapped(con, d: dict) -> int:
@@ -5473,14 +5480,14 @@ def _topic_unwrapped(con, d: dict) -> int:
     sids = _topic_session_ids(con, d["id"])
     if not sids:
         return 0
-    cond, since = _topic_since(d["props"])
+    cond, cut = _topic_since(d["props"])
     marks = ",".join("?" * len(sids))
     own = d["props"].get("wrap_session") or ""
     n = 0
     for sid, cnt in con.execute(
             f"SELECT json_extract(props,'$.session_id'), COUNT(*) FROM nodes WHERE type='capture'"
             f" AND {cond} AND json_extract(props,'$.session_id') IN ({marks})"
-            " GROUP BY json_extract(props,'$.session_id')", (since, *sids)):
+            " GROUP BY json_extract(props,'$.session_id')", (*cut, *sids)):
         n += max(0, cnt - TOPIC_WRAP_GRACE) if own and sid == own else cnt
     return n
 
@@ -5676,12 +5683,14 @@ def cmd_topic_save(args):
         out({"ok": False, "error": f"--waiting-due must be YYYY-MM-DD, got {due!r}"}); return
     cwd = args.cwd or os.getcwd()
     git = cwd_repo_branch(cwd)
+    wat = now()
     old = cur["props"] if cur else {}
     aliases = ([a.strip() for a in args.aliases.split(",") if a.strip()]
                if args.aliases is not None else old.get("aliases", []))
     props = {"kind": "topic", "path": str(path), "aliases": aliases,
-             "repo": git["repo"], "branch": git["branch"], "wrapped_at": now(),
-             "wrap_rowid": con.execute("SELECT COALESCE(MAX(rowid), 0) FROM nodes").fetchone()[0],
+             "repo": git["repo"], "branch": git["branch"], "wrapped_at": wat,
+             "wrap_ids": [r[0] for r in con.execute(
+                 "SELECT id FROM nodes WHERE type='capture' AND created=?", (wat,))],
              "waiting_due": due, "chars": len(text), "tokens_est": (len(text) + 3) // 4,
              "asks": old.get("asks", 0), "recover": old.get("recover", 0),
              "fresh": old.get("fresh", 0),
@@ -5755,7 +5764,7 @@ def cmd_topic_delta(args):
         for r in con.execute(
                 f"SELECT created, title, body, props FROM nodes WHERE type='capture' AND {cond}"
                 f" AND json_extract(props,'$.session_id') IN ({marks}) ORDER BY created DESC, rowid DESC",
-                (cut, *sids)):
+                (*cut, *sids)):
             total += 1
             if full:
                 continue

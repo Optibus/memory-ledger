@@ -151,9 +151,10 @@ at most two due topics, one unwrapped topic, one re-anchor.
 - The brief shows lines for waiting items due, unwrapped work and the re-anchor; they give way
   first when the 1,500 char cap is hit, before any open loop is cut. The same cap holds
   when there are no open loops.
-- "After the last wrap" is cut by the last capture's row number saved at the wrap, not by
-  the clock, so a capture in the same second as the wrap is never lost. Topics saved
-  before this fall back to the wrap time.
+- "After the last wrap" means newer than the wrap time, plus captures in the wrap's own
+  second that were not there yet when it was saved (the wrap keeps their ids). So a
+  capture in the same second as the wrap is never lost. Topics saved before this fall
+  back to the wrap time.
 - The wrap turn does not flag its own topic as unwrapped. The session that ran the wrap
   may add up to 3 captures after it (the wrap reply, a closing "thanks", its answer)
   before they count. Captures from any other bound session count from the first one.
