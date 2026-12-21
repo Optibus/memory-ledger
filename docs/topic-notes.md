@@ -148,6 +148,10 @@ at most two due topics, one unwrapped topic, one re-anchor.
 - The brief shows lines for waiting items due, unwrapped work and the re-anchor; they give way
   after the open-loops list when the 1,500 char cap is hit. The same cap holds when there
   are no open loops.
+- `topic-save` refuses a title with no letters or digits (it would name no folder).
+- `topic-close` moves only a folder that sits directly under the topics folder, never
+  `_archive` itself. It records the new path first, then marks the topic done. Any
+  failure is a JSON error and the topic stays open.
 - `resume` leaves topic nodes out of its in-play list: the brief names them in its own lines.
 - Setting `topic_notes` (default on); `MEMORY_LEDGER_NO_TOPIC_NOTES=1` forces it off.
 

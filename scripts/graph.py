@@ -5622,6 +5622,9 @@ def cmd_topic_save(args):
         out({"ok": False, "error": f"no topic {tid}; pass --title to create it"}); return
     cur = _node_dict(row) if row else None
     slug = _topic_slug(tid)
+    if not slug or slug == TOPIC_ARCHIVE_DIR:
+        out({"ok": False, "error": "the title has no letters or digits to name the topic folder;"
+             " pick another title"}); return
     path = topics_dir() / slug / TOPIC_NOTES_NAME
     if not path.is_file():
         out({"ok": False, "error": f"no notes file at {path}; write it first"}); return
@@ -5765,20 +5768,39 @@ def cmd_topic_close(args):
     if not row:
         out({"ok": False, "error": f"no topic {args.id}"}); return
     p = _node_dict(row)["props"]
-    src = Path(p.get("path") or "").parent if p.get("path") else None
+    src = Path(p.get("path") or "").expanduser().parent if p.get("path") else None
     dest_file = ""
     if src and src.is_dir():
         import shutil
-        dest = topics_dir() / TOPIC_ARCHIVE_DIR / src.name
+        root = topics_dir().expanduser()
+        try:
+            ok_src = src.resolve().parent == root.resolve() and src.name != TOPIC_ARCHIVE_DIR
+        except OSError:
+            ok_src = False
+        if not ok_src:
+            out({"ok": False, "id": args.id, "error": f"{src} is not a topic folder directly under "
+                 f"{root}; not moved, topic left open"}); return
+        dest = root / TOPIC_ARCHIVE_DIR / src.name
         if dest.exists():
             dest = dest.with_name(f"{src.name}-{datetime.now().strftime('%Y%m%d%H%M%S')}")
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(src), str(dest))
+        try:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(src), str(dest))
+        except OSError as e:
+            out({"ok": False, "id": args.id, "error": f"could not move {src} to {dest}: {e};"
+                 " topic left open"}); return
         dest_file = str(dest / TOPIC_NOTES_NAME)
+        # The path first, while the node is still open: a failed update must not
+        # leave a done topic pointing at a folder that moved.
+        upd = api_update_node(con, args.id, props_patch={"path": dest_file, "archived_at": now()})
+        if not upd.get("ok"):
+            out({"ok": False, "id": args.id, "archived_to": dest_file,
+                 "error": f"moved the folder but could not record the new path: {upd.get('error')}"}); return
     res = api_complete(con, args.id, "topic closed")
-    if dest_file:
-        api_update_node(con, args.id, props_patch={"path": dest_file, "archived_at": now()})
-    out({"ok": res.get("ok", False), "id": args.id, "archived_to": dest_file or None})
+    if not res.get("ok"):
+        out({"ok": False, "id": args.id, "archived_to": dest_file or None,
+             "error": f"could not mark the topic done: {res.get('error')}"}); return
+    out({"ok": True, "id": args.id, "archived_to": dest_file or None})
 
 
 def topic_ask_line(topics: list, sid: str) -> str:
