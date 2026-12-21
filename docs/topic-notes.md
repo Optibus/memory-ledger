@@ -168,17 +168,23 @@ at most two due topics, one unwrapped topic, one re-anchor.
   `topic-save` / `topic-bind` bind nothing and say why in `not_bound`.
 - A session is on one topic at a time: binding it to a topic drops its link to any
   other topic.
-- `topic-save` refuses a title with no letters or digits (it would name no folder).
+- `topic-save` refuses a title with no letters or digits (it would name no folder), and an
+  `--id` that is not already a clean topic id, so no id can reach outside `topics/`.
+- With `--id`, `topic-save` keeps the topic's folder and path and only updates the title.
+  The wrap skill passes `--id` whenever it resolved an existing topic.
+- A first prompt that is a wrap or topic command (`/memory-ledger:wrap ...`, `/wrap`,
+  "wrap the ...") gets no ask: the command runs as asked. The session is still marked checked.
 - Re-saving a closed topic reopens it on the new file under `topics/<slug>/` and clears
   its close marks (done time, close note, archive time).
 - `topic-bind` refuses a closed topic. It counts the recover / fresh answer only when a
   session was really bound.
 - The first prompt marks the session as checked even when no topic exists yet, so a topic
   saved later in the session never triggers the ask.
-- `topics --budget 0` means zero, not the default.
+- `topics --budget 0` and `--limit 0` mean zero, not the default.
 - `topic-close` moves only a folder that sits directly under the topics folder, never
   `_archive` itself. It records the new path first, then marks the topic done. Any
   failure is a JSON error and the topic stays open.
+  If recording the new path fails after the move, the folder is moved back.
 - `resume` leaves topic nodes out of its in-play list: the brief names them in its own lines.
 - Setting `topic_notes` (default on); `MEMORY_LEDGER_NO_TOPIC_NOTES=1` forces it off.
 

@@ -181,3 +181,14 @@ def test_a_closed_topic_cannot_be_bound_and_a_re_save_reopens_it_on_the_live_fil
     assert reopened["path"] == str(brain.home / "topics" / "route-planner" / "NOTES.md")
     listed = brain.g("topics")["topics"]
     assert [(t["title"], t["path"]) for t in listed] == [("Route planner", reopened["path"])]
+
+
+def test_a_first_prompt_that_is_a_wrap_command_gets_no_ask(brain):
+    brain.save_topic()
+    assert brain.say("s-wrapcmd", "/memory-ledger:wrap route planner") == ""
+    assert brain.say("s-wrapcmd2", "wrap the route planner for today please") == ""
+
+
+def test_topic_save_rejects_an_id_that_would_leave_the_topics_folder(brain):
+    res = brain.g("topic-save", "--id", "topic_../../etc", "--title", "Escape", "--cwd", "/tmp")
+    assert res["ok"] is False and res.get("error")

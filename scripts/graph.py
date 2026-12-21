@@ -5679,7 +5679,10 @@ def cmd_topic_save(args):
         out({"ok": False, "error": f"no topic {tid}; pass --title to create it"}); return
     cur = _node_dict(row) if row else None
     slug = _topic_slug(tid)
-    if not slug or slug == TOPIC_ARCHIVE_DIR:
+    if args.id and slug != slugify(slug):
+        out({"ok": False, "error": f"--id {args.id!r} is not a topic id (topic_<a-z0-9->)"}); return
+    # slugify() turns a title with no a-z/0-9 into "node": that names no real folder.
+    if (not args.id and not re.search(r"[a-z0-9]", title.lower())) or slug == TOPIC_ARCHIVE_DIR:
         out({"ok": False, "error": "the title has no letters or digits to name the topic folder;"
              " pick another title"}); return
     path = topics_dir() / slug / TOPIC_NOTES_NAME
@@ -5828,7 +5831,7 @@ def cmd_topics(args):
     budget = READ_BUDGET if args.budget is None else int(args.budget)
     today = datetime.now().date().isoformat()
     items, used = [], 0
-    for d in rows[: int(args.limit or 50)]:
+    for d in rows[: int(args.limit)]:
         v = _topic_view(con, d, today)
         v["status"] = d["status"]
         cost = len(json.dumps(v, ensure_ascii=False))
@@ -5874,8 +5877,15 @@ def cmd_topic_close(args):
         # leave a done topic pointing at a folder that moved.
         upd = api_update_node(con, args.id, props_patch={"path": dest_file, "archived_at": now()})
         if not upd.get("ok"):
-            out({"ok": False, "id": args.id, "archived_to": dest_file,
-                 "error": f"moved the folder but could not record the new path: {upd.get('error')}"}); return
+            # Put the folder back so the open topic still points at a real file.
+            err = f"could not record the new path: {upd.get('error')}"
+            try:
+                shutil.move(str(dest), str(src))
+            except OSError as e:
+                out({"ok": False, "id": args.id, "archived_to": dest_file,
+                     "error": f"{err}; moving it back also failed: {e}"}); return
+            out({"ok": False, "id": args.id, "archived_to": None,
+                 "error": f"{err}; folder moved back, topic left open"}); return
     res = api_complete(con, args.id, "topic closed")
     if not res.get("ok"):
         out({"ok": False, "id": args.id, "archived_to": dest_file or None,
@@ -5887,7 +5897,10 @@ def topic_ask_line(topics: list, sid: str) -> str:
     """The one line the first prompt gets. Carries the path and metadata, never any
     content of the file."""
     me = os.path.abspath(__file__)
-    bind = f'python3 "{me}" topic-bind --id {{id}} --choice {{c}} --session {sid}'
+
+    def bind(id, c):
+        # Plain f-string, never str.format: a "{" in the path or session id is text.
+        return f'python3 "{me}" topic-bind --id {id} --choice {c} --session {sid}'
 
     def meta(d):
         p = d["props"]
@@ -5899,20 +5912,24 @@ def topic_ask_line(topics: list, sid: str) -> str:
     if len(topics) == 1:
         d = topics[0]
         head = f"[memory-ledger] Topic notes saved on this machine match this session: {meta(d)}."
-        how = (f' Recover: read the file, run `{bind.format(id=d["id"], c="recover")}`, then reply '
+        how = (f' Recover: read the file, run `{bind(d["id"], "recover")}`, then reply '
                f'in a few lines (where it stands, the next step, what is due). '
-               f'Fresh: do not read the file, run `{bind.format(id=d["id"], c="fresh")}`.')
+               f'Fresh: do not read the file, run `{bind(d["id"], "fresh")}`.')
         ask = "recover the notes or start fresh?"
     else:
         head = ("[memory-ledger] Topic notes saved on this machine may match this session: "
                 + "; ".join(meta(d) for d in topics[:TOPIC_ASK_MAX]) + ".")
-        how = (" Once the user picks one, recover: read its file, run `" + bind.format(id="<id>", c="recover")
+        how = (" Once the user picks one, recover: read its file, run `" + bind("<id>", "recover")
                + "`, reply in a few lines. Fresh: do not read it, run `"
-               + bind.format(id="<id>", c="fresh") + "`. Ids: "
+               + bind("<id>", "fresh") + "`. Ids: "
                + ", ".join(d["id"] for d in topics[:TOPIC_ASK_MAX]) + ".")
         ask = "which topic, and recover the notes or start fresh?"
     return (f'{head} Before anything else, and before reading any file, ask the user: "{ask}"'
             f"{how}")
+
+
+TOPIC_CMD_RE = re.compile(
+    r"\s*(?:/(?:memory-ledger:)?(?:wrap|topics?)\b|/memory-ledger:topic-|wrap\b)", re.I)
 
 
 def topic_ask(con, prompt: str, sid: str, cwd: str) -> str:
@@ -5937,7 +5954,8 @@ def topic_ask(con, prompt: str, sid: str, cwd: str) -> str:
     # trigger the ask on a later prompt (the check is "first prompt" only).
     api_update_node(con, cid, props_patch={"topic_checked": now()})
     topics = open_topics(con)
-    if not topics:
+    if not topics or TOPIC_CMD_RE.match(prompt or ""):
+        # A wrap / topic command as the first prompt runs as asked: no ask first.
         return ""
     found = topic_matches(con, prompt, cwd, topics)[:TOPIC_ASK_MAX]
     if not found:
