@@ -93,10 +93,12 @@ See [`docs/skill-dependencies.md`](../../docs/skill-dependencies.md) (CONVENTION
   topic instead of creating a second one. With `--id` the folder and path stay the same;
   only the title changes. The save records repo, branch, wrap time, size and the
   earliest waiting date, lints the file, and binds this session to the topic. Every
-  finding it reported was fixed and the save re-run. `--session` names this session
-  exactly, so a second session in the same repo is never bound by mistake. If the
-  reply has `not_bound`, say so in one line: the notes are saved, the session is not
-  linked.
+  finding it reported was fixed and the save re-run. For a new topic, run the save
+  first: with no file yet it replies with the `id` and the `path` to write (a long
+  title may get a `-2` folder). Write `NOTES.md` at that path, then run the save again
+  with `--id <that id>`. `--session` names this session exactly; without it nothing
+  is bound. If the reply has `not_bound`, say so in one line: the notes are saved,
+  the session is not linked.
 - **A done topic is closed, not deleted.** With `--done`, `topic-close --id <id>`
   ran instead, which archives the folder to `topics/_archive/`.
 - **Aliases are the words the person uses** for the topic, so the next session

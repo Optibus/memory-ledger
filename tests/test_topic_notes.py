@@ -186,9 +186,32 @@ def test_a_closed_topic_cannot_be_bound_and_a_re_save_reopens_it_on_the_live_fil
 def test_a_first_prompt_that_is_a_wrap_command_gets_no_ask(brain):
     brain.save_topic()
     assert brain.say("s-wrapcmd", "/memory-ledger:wrap route planner") == ""
-    assert brain.say("s-wrapcmd2", "wrap the route planner for today please") == ""
+    assert brain.say("s-wrapcmd2", "wrap this up for the route planner please") == ""
+    assert "recover the notes or start fresh?" in brain.say(
+        "s-plain", "Wrap the route planner export in a retry please")
 
 
 def test_topic_save_rejects_an_id_that_would_leave_the_topics_folder(brain):
     res = brain.g("topic-save", "--id", "topic_../../etc", "--title", "Escape", "--cwd", "/tmp")
     assert res["ok"] is False and res.get("error")
+
+
+def test_two_titles_with_the_same_slug_get_two_topics_and_save_says_where_to_write(brain):
+    long_a = "Route planner rewrite for the north depot timetables phase one"
+    long_b = "Route planner rewrite for the north depot timetables phase two"
+    first = brain.g("topic-save", "--title", long_a, "--cwd", "/tmp")
+    Path(first["path"]).parent.mkdir(parents=True, exist_ok=True)
+    Path(first["path"]).write_text(NOTES, encoding=UTF8)
+    assert brain.g("topic-save", "--title", long_a, "--cwd", "/tmp")["ok"]
+    second = brain.g("topic-save", "--title", long_b, "--cwd", "/tmp")
+    assert second["ok"] is False and second["path"] != first["path"]
+    Path(second["path"]).parent.mkdir(parents=True, exist_ok=True)
+    Path(second["path"]).write_text(NOTES, encoding=UTF8)
+    assert brain.g("topic-save", "--title", long_b, "--cwd", "/tmp")["ok"]
+    assert sorted(t["title"] for t in brain.g("topics")["topics"]) == [long_a, long_b]
+
+
+def test_save_without_a_session_id_binds_nothing_and_says_so(brain):
+    brain.say("s-only", "Let's carry on with the route planner work from last week please")
+    saved = brain.save_topic()
+    assert saved["bound_session"] is None and saved["not_bound"] == "no session id"

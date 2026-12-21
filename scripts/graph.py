@@ -5517,8 +5517,8 @@ def _topic_view(con, d: dict, today: str = "") -> dict:
 
 def open_topics(con) -> list:
     return [_node_dict(r) for r in con.execute(
-        "SELECT * FROM nodes WHERE type=? AND status!='done' ORDER BY updated DESC",
-        (TOPIC_TYPE,))]
+        f"SELECT * FROM nodes WHERE type=? AND status NOT IN ({','.join('?' * len(DONE_STATUSES))})"
+        " ORDER BY updated DESC", (TOPIC_TYPE, *DONE_STATUSES))]
 
 
 def _phrase_in(phrase: str, text: str) -> bool:
@@ -5548,41 +5548,15 @@ def topic_matches(con, text: str, cwd: str = "", topics=None) -> list:
     return named + by_cwd
 
 
-TOPIC_SESSION_RECENT_H = 12   # fallback binding: only sessions active this recently
-
-
-def _topic_session(con, args_session, cwd):
-    """The conversation a command should bind, as (row, note). `--session` wins.
-    Without it: the one open conversation active in the last 12 hours whose cwd is
-    the same repo (or the same folder outside a repo). None or several -> no row,
-    and a note saying why, so the caller can report it instead of guessing."""
-    sid = (args_session or "").strip()   # "" (empty ${CLAUDE_SESSION_ID}) -> fallback
-    if sid.startswith("$"):            # an unexpanded ${CLAUDE_SESSION_ID}
-        sid = ""
-    if sid:
-        row = con.execute("SELECT * FROM nodes WHERE id=?", (_conv_id(sid),)).fetchone()
-        return (row, "") if row else (None, f"no conversation recorded for session {sid}")
-    if not cwd:
-        return None, "no --session and no working directory; pass --session"
-    here = os.path.realpath(cwd)
-    top = _git_out(cwd, "rev-parse", "--show-toplevel")
-    root = os.path.realpath(top) if top else here
-    since = (datetime.now(timezone.utc) - timedelta(hours=TOPIC_SESSION_RECENT_H)).isoformat(timespec="seconds")
-    hits = []
-    for r in con.execute("SELECT * FROM nodes WHERE type='conversation' AND status!='done'"
-                         " AND updated >= ? ORDER BY updated DESC LIMIT 50", (since,)):
-        c = _parse_props(r["props"]).get("cwd") or ""
-        if not c:
-            continue
-        c = os.path.realpath(c)
-        # In a repo, any folder of it matches; outside one, only the same folder.
-        if c == here or (top and (c == root or c.startswith(root.rstrip(os.sep) + os.sep))):
-            hits.append(r)
-    if len(hits) == 1:
-        return hits[0], ""
-    if not hits:
-        return None, f"no open session found for {root}; pass --session"
-    return None, f"{len(hits)} open sessions in {root}; pass --session to pick one"
+def _topic_session(con, args_session, cwd=""):
+    """The conversation a command should bind, as (row, note). Only an explicit,
+    expanded `--session`: no guessing from the working directory, so a second
+    session in the same repo is never bound by mistake."""
+    sid = (args_session or "").strip()
+    if not sid or sid.startswith("$"):     # empty or unexpanded ${CLAUDE_SESSION_ID}
+        return None, "no session id"
+    row = con.execute("SELECT * FROM nodes WHERE id=?", (_conv_id(sid),)).fetchone()
+    return (row, "") if row else (None, f"no conversation recorded for session {sid}")
 
 
 def _bind_topic_session(con, topic_id: str, args_session, cwd, choice: str) -> tuple:
@@ -5633,7 +5607,7 @@ def topic_lint_text(text: str) -> list:
     for ln in body.get("Waiting on", []):
         if ln.strip().lstrip("-* ").lower().startswith("none"):
             continue
-        tail = re.split(r"\s[—-]\s", ln)[-1].strip()
+        tail = re.split(r"\s[—–-]\s", ln)[-1].strip()
         if not (_DATE_RE.fullmatch(tail) and _valid_date(tail)) and tail.lower() != "no date":
             out_.append(f"waiting line has no date ('<who> — YYYY-MM-DD' or 'no date'): {ln.strip()[:60]}")
     return out_
@@ -5658,10 +5632,24 @@ def _topic_earliest_waiting(text: str) -> str:
             break
         # Only the trailing due date counts, same split as topic-lint: a date in
         # the "who / what" part is not when the ball comes back.
-        tail = re.split(r"\s[—-]\s", ln)[-1].strip()
+        tail = re.split(r"\s[—–-]\s", ln)[-1].strip()
         if _DATE_RE.fullmatch(tail) and _valid_date(tail):
             dates.append(tail)
     return min(dates) if dates else ""
+
+
+def _topic_id_for_title(con, title: str) -> str:
+    """The topic id a new title maps to. slugify() cuts at 40 chars, so two titles can
+    share a slug: a slug held by a topic with another title gets -2, -3, ... instead.
+    The same title always maps back to its own topic."""
+    base = slugify(title)
+    for n in range(1, 1000):
+        sfx = "" if n == 1 else f"-{n}"
+        slug = base[:40 - len(sfx)].rstrip("-") + sfx
+        row = _topic_row(con, TOPIC_PREFIX + slug)
+        if not row or (row["title"] or "").strip().casefold() == title.casefold():
+            return TOPIC_PREFIX + slug
+    return TOPIC_PREFIX + base
 
 
 def cmd_topic_save(args):
@@ -5671,23 +5659,30 @@ def cmd_topic_save(args):
     session. The node body stays empty: the notes never enter the graph."""
     con = connect()
     title = (args.title or "").strip()
-    tid = args.id or (TOPIC_PREFIX + slugify(title) if title else "")
-    if not tid:
+    if args.id:
+        sfx = args.id[len(TOPIC_PREFIX):] if args.id.startswith(TOPIC_PREFIX) else None
+        if not sfx or sfx != slugify(sfx) or sfx == TOPIC_ARCHIVE_DIR:
+            out({"ok": False, "error": f"--id {args.id!r} is not a topic id (topic_<a-z0-9->)"}); return
+        tid = args.id
+    elif not title:
         out({"ok": False, "error": "pass --title (or --id of an existing topic)"}); return
+    elif not re.search(r"[a-z0-9]", title.lower()):
+        # slugify() turns a title with no a-z/0-9 into "node": that names no real folder.
+        out({"ok": False, "error": "the title has no letters or digits to name the topic folder;"
+             " pick another title"}); return
+    else:
+        tid = _topic_id_for_title(con, title)
     row = _topic_row(con, tid)
     if not row and not title:
         out({"ok": False, "error": f"no topic {tid}; pass --title to create it"}); return
     cur = _node_dict(row) if row else None
     slug = _topic_slug(tid)
-    if args.id and slug != slugify(slug):
-        out({"ok": False, "error": f"--id {args.id!r} is not a topic id (topic_<a-z0-9->)"}); return
-    # slugify() turns a title with no a-z/0-9 into "node": that names no real folder.
-    if (not args.id and not re.search(r"[a-z0-9]", title.lower())) or slug == TOPIC_ARCHIVE_DIR:
-        out({"ok": False, "error": "the title has no letters or digits to name the topic folder;"
-             " pick another title"}); return
     path = topics_dir() / slug / TOPIC_NOTES_NAME
     if not path.is_file():
-        out({"ok": False, "error": f"no notes file at {path}; write it first"}); return
+        # The caller writes the notes HERE (the folder may carry a -2 suffix when
+        # another topic already holds this title's slug), then re-runs the save.
+        out({"ok": False, "id": tid, "path": str(path),
+             "error": f"no notes file at {path}; write it there, then run topic-save again"}); return
     text = path.read_text(encoding="utf-8")
     due = args.waiting_due if args.waiting_due is not None else _topic_earliest_waiting(text)
     if due and not _valid_date(due):
@@ -5706,7 +5701,7 @@ def cmd_topic_save(args):
              "asks": old.get("asks", 0), "recover": old.get("recover", 0),
              "fresh": old.get("fresh", 0),
              "last_recover_tokens": old.get("last_recover_tokens", 0)}
-    if cur and cur["status"] == "done":
+    if cur and cur["status"] in DONE_STATUSES:
         # Re-saving a closed topic reopens it on the new live file (path above):
         # the close marks no longer apply.
         props.update(completed_at=None, completion_note=None, archived_at=None)
@@ -5745,7 +5740,7 @@ def cmd_topic_bind(args):
     if not row:
         out({"ok": False, "error": f"no topic {args.id}"}); return
     d = _node_dict(row)
-    if d["status"] == "done":
+    if d["status"] in DONE_STATUSES:
         out({"ok": False, "error": f"topic {args.id} is closed; topic-save --id {args.id}"
              " reopens it"}); return
     p = d["props"]
@@ -5826,7 +5821,7 @@ def cmd_topics(args):
     rows = [_node_dict(r) for r in con.execute(
         "SELECT * FROM nodes WHERE type=? ORDER BY updated DESC", (TOPIC_TYPE,))]
     if not args.all:
-        rows = [d for d in rows if d["status"] != "done"]
+        rows = [d for d in rows if d["status"] not in DONE_STATUSES]
     rows.sort(key=lambda d: (not d["props"].get("waiting_due"), d["props"].get("waiting_due") or ""))
     budget = READ_BUDGET if args.budget is None else int(args.budget)
     today = datetime.now().date().isoformat()
@@ -5850,7 +5845,12 @@ def cmd_topic_close(args):
     row = _topic_row(con, args.id)
     if not row:
         out({"ok": False, "error": f"no topic {args.id}"}); return
-    p = _node_dict(row)["props"]
+    d = _node_dict(row)
+    p = d["props"]
+    if d["status"] in DONE_STATUSES:
+        # Already closed: nothing to move again; say where it lives.
+        out({"ok": True, "id": args.id, "already_closed": True,
+             "archived_to": p.get("path") or None}); return
     src = Path(p.get("path") or "").expanduser().parent if p.get("path") else None
     dest_file = ""
     if src and src.is_dir():
@@ -5929,7 +5929,7 @@ def topic_ask_line(topics: list, sid: str) -> str:
 
 
 TOPIC_CMD_RE = re.compile(
-    r"\s*(?:/(?:memory-ledger:)?(?:wrap|topics?)\b|/memory-ledger:topic-|wrap\b)", re.I)
+    r"\s*(?:/(?:memory-ledger:)?wrap\b|/memory-ledger:topic|wrap\s+(?:(?:this|it)\s+)?up\b)", re.I)
 
 
 def topic_ask(con, prompt: str, sid: str, cwd: str) -> str:
@@ -7956,7 +7956,7 @@ def build_parser():
     a.add_argument("--aliases", help="comma-separated; matched as whole phrases")
     a.add_argument("--waiting-due", dest="waiting_due",
                    help="earliest waiting date YYYY-MM-DD (default: read from the file)")
-    a.add_argument("--session", help="session id to bind (default: the one open session in this repo)")
+    a.add_argument("--session", help="session id to bind (without it, nothing is bound)")
     a.add_argument("--cwd", help="working directory (default: the current one)")
 
     a = sub.add_parser("topic-find", description="Resolve a topic from text or from the working directory.")

@@ -112,7 +112,7 @@ at most two due topics, one unwrapped topic, one re-anchor.
 
 | Command | Purpose |
 |---|---|
-| `topic-save --title T [--aliases a,b] [--waiting-due YYYY-MM-DD] [--id ID] [--session S] [--cwd P]` | create or update the pointer after the file is written; records repo, branch, wrap time, size; lints; binds the session. `--waiting-due` defaults to the earliest date in the file's Waiting on section. `--session` defaults to the one open session active in the last 12 hours in the same repo (or folder); none or several binds nothing and the reply says why in `not_bound`. The ask line and the wrap skill pass the session id explicitly |
+| `topic-save --title T [--aliases a,b] [--waiting-due YYYY-MM-DD] [--id ID] [--session S] [--cwd P]` | create or update the pointer after the file is written; records repo, branch, wrap time, size; lints; binds the session. `--waiting-due` defaults to the earliest date in the file's Waiting on section. Without a `--session` it binds nothing and the reply says `not_bound: "no session id"`; the ask line and the wrap skill always pass it. A new topic's file is missing on the first run: the error carries the `path` to write, then the save is run again |
 | `topic-find "<text>"` | resolve a topic from text or from the working directory |
 | `topic-bind --id ID --choice recover\|fresh` | record the answer to the ask and bind the session |
 | `topic-delta --id ID [--budget N]` | captures since the last wrap |
@@ -143,7 +143,7 @@ at most two due topics, one unwrapped topic, one re-anchor.
   stops there, with no topic load, no write and no git call. Git calls (first prompt
   only) time out after 1 second each.
 - A title or alias shorter than 3 characters never matches (it would hit ordinary words).
-- `topic-lint` wants `- none` in an empty section and accepts `-` or the em dash before the date.
+- `topic-lint` wants `- none` in an empty section and accepts `-`, the en dash or the em dash before the date.
   The earliest waiting date reads only that trailing date, so a date in the "who / what"
   part never counts.
 - `topic-delta` keeps the newest captures when the budget runs out and drops the oldest.
@@ -162,20 +162,25 @@ at most two due topics, one unwrapped topic, one re-anchor.
   re-anchor after compaction words its line from it. A fresh session is told only that it
   is on the topic: no path, no "recovered", no invite to read the notes.
 - Binding never guesses. The wrap skill passes `--session "${CLAUDE_SESSION_ID}"` (Claude
-  Code fills it in; an empty value falls back). Without `--session`, the session is bound
-  only when exactly one open session was active in the last 12 hours in the same repo
-  (matched from any subfolder) or, outside a repo, in the same folder. Otherwise
-  `topic-save` / `topic-bind` bind nothing and say why in `not_bound`.
+  Code fills it in). With no session id (missing, empty or not filled in), `topic-save` /
+  `topic-bind` bind nothing and reply `not_bound: "no session id"`.
+- Two titles can slugify to the same folder (slugs stop at 40 chars). A new title whose
+  slug belongs to a topic with another title gets `-2`, `-3`, ... The same title always
+  finds its own topic. `topic-save` with no notes file yet replies with the `id` and the
+  `path` to write; the wrap skill writes there and runs the save again.
 - A session is on one topic at a time: binding it to a topic drops its link to any
   other topic.
 - `topic-save` refuses a title with no letters or digits (it would name no folder), and an
-  `--id` that is not already a clean topic id, so no id can reach outside `topics/`.
+  `--id` that is not `topic_` plus a clean slug, so no id can reach outside `topics/`.
 - With `--id`, `topic-save` keeps the topic's folder and path and only updates the title.
   The wrap skill passes `--id` whenever it resolved an existing topic.
 - A first prompt that is a wrap or topic command (`/memory-ledger:wrap ...`, `/wrap`,
-  "wrap the ...") gets no ask: the command runs as asked. The session is still marked checked.
+  `/memory-ledger:topic...`, "wrap up", "wrap this up", "wrap it up") gets no ask: the
+  command runs as asked. "Wrap the X in a retry" is ordinary work and still gets the ask. The session is still marked checked.
 - Re-saving a closed topic reopens it on the new file under `topics/<slug>/` and clears
   its close marks (done time, close note, archive time).
+- `topic-close` on a topic that is already closed is a no-op: ok, with where it is archived.
+- Done, cancelled and dropped topics all count as closed: they leave the open list.
 - `topic-bind` refuses a closed topic. It counts the recover / fresh answer only when a
   session was really bound.
 - The first prompt marks the session as checked even when no topic exists yet, so a topic
