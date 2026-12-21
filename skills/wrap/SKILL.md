@@ -88,7 +88,10 @@ See [`docs/skill-dependencies.md`](../../docs/skill-dependencies.md) (CONVENTION
   - A dead end worth remembering is one bullet in State, not a story.
   - Empty sections say `- none`. A waiting line without a date says `no date`.
 - **The pointer is current.** `topic-save --title "<title>" [--aliases a,b] --session "${CLAUDE_SESSION_ID}"`
-  ran after the file was written: it records repo, branch, wrap time, size and the
+  ran after the file was written, with `--id <id>` added whenever the topic was resolved
+  to an existing one (bound, argument or `topic-find`), so a reworded title updates that
+  topic instead of creating a second one. With `--id` the folder and path stay the same;
+  only the title changes. The save records repo, branch, wrap time, size and the
   earliest waiting date, lints the file, and binds this session to the topic. Every
   finding it reported was fixed and the save re-run. `--session` names this session
   exactly, so a second session in the same repo is never bound by mistake. If the

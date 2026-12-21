@@ -26,7 +26,7 @@ Code and is silently dropped. Measured 2026-07-27, revised 2026-10-02:
 
 | Hook | Injected into context | Latency |
 |---|---|---|
-| `UserPromptSubmit` | **nothing** by default. With the opt-in `prompt_recall` setting, at most 2 snippets of ≤200 chars (~110 tokens), only on prompts that clearly match a node. Once, on the first prompt of a session that names a saved topic (§2m), one ask line of ~400-700 chars (~100-175 tokens) | 64 ms |
+| `UserPromptSubmit` | **nothing** by default. With the opt-in `prompt_recall` setting, at most 2 snippets of ≤200 chars (~110 tokens), only on prompts that clearly match a node. Once, on the first prompt of a session that names a saved topic, or whose repo and non-default branch match one (§2m), one ask line of ~400-700 chars (~100-175 tokens) | 64 ms; a first prompt with saved topics may add up to 4 git calls at 1 s timeout each (worst case ~4 s, normally a few ms) |
 | `SessionStart` | **~1.1 KB** (~290 tokens; "capture is on" once, plus the open-loops brief, capped at 6 loops, only overdue or not stale ones, and at 1,500 chars in all so it does not grow with the graph; topic notes add at most four short lines inside that cap, §2m). Sits in the cached prefix | 185 ms |
 | `Stop` | **nothing** (writes only) | 57 ms |
 
