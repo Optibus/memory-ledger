@@ -324,8 +324,8 @@ if not n:
     # Same cap as the loops path: the topic lines give way first.
     while tl and len(CAPTURE_ON) + 1 + len(note + "\n" + "\n".join(tl) + rev_block) > BRIEF_MAX_CHARS:
         tl.pop()
-    if len(tl) == 1:      # a header with no line under it
-        tl = []
+        if len(tl) == 1:      # a header with no line under it
+            tl = []
     if tl:
         note += "\n" + "\n".join(tl)
     note += rev_block
@@ -401,16 +401,17 @@ def build_msg(loop_lines):
     )
 
 
-# Cut the loops list first (the note about hidden loops goes last of all).
-while (len(CAPTURE_ON) + 1 + len(build_msg(lines + hidden_note())) > BRIEF_MAX_CHARS
-       and lines):
-    lines.pop()
-# Still over with no loops left: the topic lines give way next ("In play" and
-# "Recent sessions" are never cut).
+# The topic lines give way first (same as the no-loops path), so an overdue loop
+# is never cut while a topic line stays.
 while (len(CAPTURE_ON) + 1 + len(build_msg(lines + hidden_note())) > BRIEF_MAX_CHARS
        and topic_block_lines):
     topic_block_lines.pop()
-if len(topic_block_lines) == 1:      # a header with no line under it
-    topic_block_lines.clear()
+    if len(topic_block_lines) == 1:      # a header with no line under it
+        topic_block_lines.clear()
+# Still over: cut the loops list (the note about hidden loops goes last of all;
+# "In play" and "Recent sessions" are never cut).
+while (len(CAPTURE_ON) + 1 + len(build_msg(lines + hidden_note())) > BRIEF_MAX_CHARS
+       and lines):
+    lines.pop()
 emit(build_msg(lines + hidden_note()),
      [i for i in loop_ids[:len(lines)] if i] + FOCUS_IDS + RECENT_IDS)
