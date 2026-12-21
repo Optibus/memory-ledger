@@ -319,11 +319,16 @@ if not n:
     note = "[memory-ledger] State: no open loops — all clear." + tracked_line
     note += recent_sessions_block()
     tl = topic_lines()
+    rev_block = ("\nBecame possible again (the condition that blocked these no "
+                 "longer holds — offer them, don't resume them):\n" + "\n".join(rev)) if rev else ""
+    # Same cap as the loops path: the topic lines give way first.
+    while tl and len(CAPTURE_ON) + 1 + len(note + "\n" + "\n".join(tl) + rev_block) > BRIEF_MAX_CHARS:
+        tl.pop()
+    if len(tl) == 1:      # a header with no line under it
+        tl = []
     if tl:
         note += "\n" + "\n".join(tl)
-    if rev:
-        note += ("\nBecame possible again (the condition that blocked these no "
-                 "longer holds — offer them, don't resume them):\n" + "\n".join(rev))
+    note += rev_block
     emit(note, RECENT_IDS)
     sys.exit(0)
 

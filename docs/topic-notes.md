@@ -142,7 +142,8 @@ at most two due topics, one unwrapped topic, one re-anchor.
 - A title or alias shorter than 3 characters never matches (it would hit ordinary words).
 - `topic-lint` wants `- none` in an empty section and accepts `-` or the em dash before the date.
 - The brief shows lines for waiting items due, unwrapped work and the re-anchor; they give way
-  after the open-loops list when the 1,500 char cap is hit.
+  after the open-loops list when the 1,500 char cap is hit. The same cap holds when there
+  are no open loops.
 - `resume` leaves topic nodes out of its in-play list: the brief names them in its own lines.
 - Setting `topic_notes` (default on); `MEMORY_LEDGER_NO_TOPIC_NOTES=1` forces it off.
 
