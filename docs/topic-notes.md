@@ -148,6 +148,12 @@ at most two due topics, one unwrapped topic, one re-anchor.
 - The brief shows lines for waiting items due, unwrapped work and the re-anchor; they give way
   after the open-loops list when the 1,500 char cap is hit. The same cap holds when there
   are no open loops.
+- "After the last wrap" is cut by the last capture's row number saved at the wrap, not by
+  the clock, so a capture in the same second as the wrap is never lost. Topics saved
+  before this fall back to the wrap time.
+- The wrap turn does not flag its own topic as unwrapped. The session that ran the wrap
+  may add up to 3 captures after it (the wrap reply, a closing "thanks", its answer)
+  before they count. Captures from any other bound session count from the first one.
 - Binding never guesses. The wrap skill passes `--session ${CLAUDE_SESSION_ID}` (Claude
   Code fills it in). Without `--session`, the session is bound only when exactly one
   open session in the same repo was active in the last 12 hours, matched from any

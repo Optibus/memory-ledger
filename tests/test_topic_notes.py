@@ -126,3 +126,23 @@ def test_topic_close_archives_the_file_and_the_topic_leaves_the_open_list(brain)
     assert not live.exists()
     assert (brain.home / "topics" / "_archive" / "route-planner" / "NOTES.md").read_text(encoding=UTF8) == NOTES
     assert brain.g("topics")["topics"] == []
+
+
+def test_a_just_wrapped_topic_is_not_flagged_unwrapped_by_the_wrap_turn_itself(brain):
+    brain.say("s-wrap", "Let's wrap the route planner work for today please")
+    brain.save_topic("--session", "s-wrap")
+    brain.say("s-wrap", "Thanks, that is everything for the route planner today")
+    assert brain.g("topics")["topics"][0]["unwrapped"] == 0
+    for i in range(3):
+        brain.say("s-wrap", f"Real work after the wrap, step {i}: change the timetable export retry")
+    assert brain.g("topics")["topics"][0]["unwrapped"] > 0
+
+
+def test_topic_close_on_a_folder_outside_the_topics_dir_is_a_json_error_and_moves_nothing(brain, tmp_path):
+    brain.save_topic()
+    live = brain.home / "topics" / "route-planner" / "NOTES.md"
+    brain.env["MEMORY_LEDGER_TOPICS_DIR"] = str(tmp_path / "elsewhere")
+    closed = brain.g("topic-close", "--id", "topic_route-planner")
+    assert closed["ok"] is False and closed.get("error")
+    assert live.read_text(encoding=UTF8) == NOTES
+    assert [t["title"] for t in brain.g("topics")["topics"]] == ["Route planner"]

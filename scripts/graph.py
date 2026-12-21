@@ -5453,18 +5453,36 @@ def cwd_repo_branch(cwd: str) -> dict:
     return res
 
 
+TOPIC_WRAP_GRACE = 3   # captures the wrapping session may add after its wrap (the
+                       # wrap reply, a closing "thanks" and its answer) before they count
+
+
+def _topic_since(props: dict) -> tuple:
+    """SQL cutoff for "after the last wrap": the capture rowid recorded at the wrap
+    (exact, no same-second loss), else the wrap time for topics saved before that."""
+    if props.get("wrap_rowid") is not None:
+        return "rowid > ?", int(props["wrap_rowid"])
+    return "created > ?", props.get("wrapped_at") or ""
+
+
 def _topic_unwrapped(con, d: dict) -> int:
-    """How many captures the topic's bound sessions hold that are newer than the
-    last wrap (0 = nothing lost if the next session never wraps)."""
+    """How many captures the topic's bound sessions hold after the last wrap
+    (0 = nothing lost if the next session never wraps). The wrapping session's
+    first TOPIC_WRAP_GRACE captures after the wrap are the wrap turn itself and
+    its goodbye, not new work, so they do not count."""
     sids = _topic_session_ids(con, d["id"])
-    since = d["props"].get("wrapped_at") or ""
     if not sids:
         return 0
+    cond, since = _topic_since(d["props"])
     marks = ",".join("?" * len(sids))
-    row = con.execute(
-        "SELECT COUNT(*) FROM nodes WHERE type='capture' AND created > ?"
-        f" AND json_extract(props,'$.session_id') IN ({marks})", (since, *sids)).fetchone()
-    return int(row[0])
+    own = d["props"].get("wrap_session") or ""
+    n = 0
+    for sid, cnt in con.execute(
+            f"SELECT json_extract(props,'$.session_id'), COUNT(*) FROM nodes WHERE type='capture'"
+            f" AND {cond} AND json_extract(props,'$.session_id') IN ({marks})"
+            " GROUP BY json_extract(props,'$.session_id')", (since, *sids)):
+        n += max(0, cnt - TOPIC_WRAP_GRACE) if own and sid == own else cnt
+    return n
 
 
 def _topic_session_ids(con, topic_id: str) -> list:
@@ -5660,6 +5678,7 @@ def cmd_topic_save(args):
                if args.aliases is not None else old.get("aliases", []))
     props = {"kind": "topic", "path": str(path), "aliases": aliases,
              "repo": git["repo"], "branch": git["branch"], "wrapped_at": now(),
+             "wrap_rowid": con.execute("SELECT COALESCE(MAX(rowid), 0) FROM nodes").fetchone()[0],
              "waiting_due": due, "chars": len(text), "tokens_est": (len(text) + 3) // 4,
              "asks": old.get("asks", 0), "recover": old.get("recover", 0),
              "fresh": old.get("fresh", 0),
@@ -5671,6 +5690,9 @@ def cmd_topic_save(args):
     if not res.get("ok"):
         out(res); return
     bound, why = _bind_topic_session(con, tid, args.session, cwd)
+    own = con.execute("SELECT json_extract(props,'$.session_id') FROM nodes WHERE id=?",
+                      (bound,)).fetchone() if bound else None
+    api_update_node(con, tid, props_patch={"wrap_session": (own[0] if own else "") or ""})
     res = {"ok": True, "id": tid, "path": str(path), "waiting_due": due,
            "tokens_est": props["tokens_est"], "bound_session": bound or None,
            "findings": topic_lint_text(text)}
@@ -5718,6 +5740,7 @@ def cmd_topic_delta(args):
         out({"ok": False, "error": f"no topic {args.id}"}); return
     d = _node_dict(row)
     since = d["props"].get("wrapped_at") or ""
+    cond, cut = _topic_since(d["props"])
     sids = _topic_session_ids(con, args.id)
     budget = READ_BUDGET if args.budget is None else int(args.budget)
     items, used, total, full = [], 0, 0, False
@@ -5726,9 +5749,9 @@ def cmd_topic_delta(args):
         # Newest first: when the budget runs out, the oldest captures are the ones
         # dropped. Stop at the first that does not fit, then put back in order.
         for r in con.execute(
-                "SELECT created, title, body, props FROM nodes WHERE type='capture' AND created > ?"
+                f"SELECT created, title, body, props FROM nodes WHERE type='capture' AND {cond}"
                 f" AND json_extract(props,'$.session_id') IN ({marks}) ORDER BY created DESC, rowid DESC",
-                (since, *sids)):
+                (cut, *sids)):
             total += 1
             if full:
                 continue
