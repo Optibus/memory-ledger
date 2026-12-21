@@ -161,10 +161,13 @@ at most two due topics, one unwrapped topic, one re-anchor.
 - The session keeps how it got its topic (`topic_choice`: recover, fresh or wrap). The
   re-anchor after compaction words its line from it. A fresh session is told only that it
   is on the topic: no path, no "recovered", no invite to read the notes.
-- Binding never guesses. The wrap skill passes `--session ${CLAUDE_SESSION_ID}` (Claude
-  Code fills it in). Without `--session`, the session is bound only when exactly one
-  open session in the same repo was active in the last 12 hours, matched from any
-  subfolder. Otherwise `topic-save` / `topic-bind` bind nothing and say why in `not_bound`.
+- Binding never guesses. The wrap skill passes `--session "${CLAUDE_SESSION_ID}"` (Claude
+  Code fills it in; an empty value falls back). Without `--session`, the session is bound
+  only when exactly one open session was active in the last 12 hours in the same repo
+  (matched from any subfolder) or, outside a repo, in the same folder. Otherwise
+  `topic-save` / `topic-bind` bind nothing and say why in `not_bound`.
+- A session is on one topic at a time: binding it to a topic drops its link to any
+  other topic.
 - `topic-save` refuses a title with no letters or digits (it would name no folder).
 - `topic-close` moves only a folder that sits directly under the topics folder, never
   `_archive` itself. It records the new path first, then marks the topic done. Any

@@ -5556,7 +5556,7 @@ def _topic_session(con, args_session, cwd):
     Without it: the one open conversation active in the last 12 hours whose cwd is
     the same repo (or the same folder outside a repo). None or several -> no row,
     and a note saying why, so the caller can report it instead of guessing."""
-    sid = (args_session or "").strip()
+    sid = (args_session or "").strip()   # "" (empty ${CLAUDE_SESSION_ID}) -> fallback
     if sid.startswith("$"):            # an unexpanded ${CLAUDE_SESSION_ID}
         sid = ""
     if sid:
@@ -5565,7 +5565,8 @@ def _topic_session(con, args_session, cwd):
     if not cwd:
         return None, "no --session and no working directory; pass --session"
     here = os.path.realpath(cwd)
-    root = os.path.realpath(_git_out(cwd, "rev-parse", "--show-toplevel") or here)
+    top = _git_out(cwd, "rev-parse", "--show-toplevel")
+    root = os.path.realpath(top) if top else here
     since = (datetime.now(timezone.utc) - timedelta(hours=TOPIC_SESSION_RECENT_H)).isoformat(timespec="seconds")
     hits = []
     for r in con.execute("SELECT * FROM nodes WHERE type='conversation' AND status!='done'"
@@ -5574,7 +5575,8 @@ def _topic_session(con, args_session, cwd):
         if not c:
             continue
         c = os.path.realpath(c)
-        if c == here or c == root or c.startswith(root.rstrip(os.sep) + os.sep):
+        # In a repo, any folder of it matches; outside one, only the same folder.
+        if c == here or (top and (c == root or c.startswith(root.rstrip(os.sep) + os.sep))):
             hits.append(r)
     if len(hits) == 1:
         return hits[0], ""
@@ -5592,6 +5594,12 @@ def _bind_topic_session(con, topic_id: str, args_session, cwd, choice: str) -> t
     row, why = _topic_session(con, args_session, cwd)
     if not row:
         return "", why
+    # One topic at a time: drop the session's links to any other topic first, so
+    # the re-anchor and the topic's bound sessions never see a stale one.
+    for (old,) in con.execute(
+            "SELECT e.dst FROM edges e JOIN nodes t ON t.id=e.dst WHERE e.src=? AND e.rel='about'"
+            " AND t.type=? AND e.dst!=?", (row["id"], TOPIC_TYPE, topic_id)).fetchall():
+        api_unlink(con, row["id"], old, "about")
     api_link(con, row["id"], topic_id, "about")
     api_update_node(con, row["id"], props_patch={"topic_checked": now(), "topic": topic_id,
                                                  "topic_choice": choice})

@@ -87,7 +87,7 @@ See [`docs/skill-dependencies.md`](../../docs/skill-dependencies.md) (CONVENTION
     task: the decision, the gotcha, the state nobody else records.
   - A dead end worth remembering is one bullet in State, not a story.
   - Empty sections say `- none`. A waiting line without a date says `no date`.
-- **The pointer is current.** `topic-save --title "<title>" [--aliases a,b] --session ${CLAUDE_SESSION_ID}`
+- **The pointer is current.** `topic-save --title "<title>" [--aliases a,b] --session "${CLAUDE_SESSION_ID}"`
   ran after the file was written: it records repo, branch, wrap time, size and the
   earliest waiting date, lints the file, and binds this session to the topic. Every
   finding it reported was fixed and the save re-run. `--session` names this session
